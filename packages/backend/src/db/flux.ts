@@ -1,40 +1,5 @@
-import {
-  fluxDateTime,
-  fluxDuration,
-  fluxExpression,
-  type FluxParameterLike,
-} from '@influxdata/influxdb-client';
-
-// ─── Time bounds ──────────────────────────────────────────────────────────────
-
-/**
- * Accepted forms for a user-supplied Flux time bound:
- *   - a relative duration such as -7d, -24h or -30m
- *   - now()
- *   - an RFC 3339 timestamp such as 2026-01-02T03:04:05Z
- *
- * Exposed as a JSON Schema `pattern` string so routes reject anything else
- * with a 400 before the value gets anywhere near a query.
- */
-export const FLUX_TIME_PATTERN =
-  '^(-[0-9]{1,6}(ms|s|m|h|d|w|mo|y)|now\\(\\)|' +
-  '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2}))$';
-
-const FLUX_TIME_RE = new RegExp(FLUX_TIME_PATTERN);
-
-/**
- * Convert a validated time bound into a Flux parameter. The `flux` template
- * tag inserts the result as a typed literal (duration / time / expression),
- * never as raw query text.
- */
-export function fluxTime(value: string): FluxParameterLike {
-  if (!FLUX_TIME_RE.test(value)) {
-    throw new Error(`Invalid Flux time bound: ${JSON.stringify(value)}`);
-  }
-  if (value === 'now()')     return fluxExpression('now()');
-  if (value.startsWith('-')) return fluxDuration(value);
-  return fluxDateTime(value);
-}
+// Helpers for the InfluxDB calls that still build request text by hand.
+// Time bounds for history queries live in utils/timeBound.ts.
 
 // ─── Delete predicates ────────────────────────────────────────────────────────
 

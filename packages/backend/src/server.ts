@@ -3,7 +3,7 @@ import { initDb } from './db';
 import { buildApp } from './app.js';
 import { initVapid } from './services/pushService.js';
 import { initSmartReplay } from './ws/liveFeed.js';
-import { initScheduler, initSmartPoller } from './services/scheduler.js';
+import { initScheduler, initSmartPoller, initSmartHistoryRetention } from './services/scheduler.js';
 import { scanDisks } from './services/diskDiscovery.js';
 import { reconcileDrives } from './services/drivePresence.js';
 import { recoverOrphanedRuns } from './services/benchmarkEngine.js';
@@ -48,6 +48,7 @@ async function main() {
   // ── Start schedulers ──────────────────────────────────────────────────────
   await initScheduler();
   initSmartPoller();
+  initSmartHistoryRetention();
   startDeliveryWorker();   // retries alert deliveries that failed, including ones left over by a previous run
 
   // ── Initial SMART cache warm-up (non-blocking, runs in background) ────────

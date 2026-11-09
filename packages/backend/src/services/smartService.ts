@@ -1,17 +1,17 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { eq } from 'drizzle-orm';
-import { Point, flux } from '@influxdata/influxdb-client';
+import { Point } from '@influxdata/influxdb-client';
 import { getDb, getSqlite } from '../db';
 import { drives, smartCache } from '../db/schema.js';
-import { getWriteApi, getQueryApi } from '../db/influx.js';
-import { fluxTime } from '../db/flux.js';
+import { getWriteApi } from '../db/influx.js';
 import { broadcast } from '../ws/liveFeed.js';
 import { config } from '../config.js';
 import { evaluateAndNotify } from './notifications/notificationService.js';
 import { deriveHealth } from '@sectorama/shared';
 import { mapWithConcurrency } from '../utils/concurrency.js';
 import { getSmartPollingSettings } from './settingsService.js';
+import { recordSmartReading } from './smartHistory.js';
 import type { SmartReading, SmartAttribute, SmartUpdatedEvent } from '@sectorama/shared';
 import type { DriveRow, SmartCacheRow } from '../db/schema.js';
 
@@ -338,7 +338,10 @@ function smartCacheRowToReading(row: SmartCacheRow): SmartReading {
   };
 }
 
-/** Stage 3: Write a reading to InfluxDB (scheduled polls only). */
+/**
+ * Stage 4: Mirror a reading to InfluxDB (scheduled polls only). The history the
+ * app itself reads is the SQLite copy written by recordSmartReading.
+ */
 async function writeSmartToInflux(driveRow: DriveRow, reading: SmartReading): Promise<void> {
   const writeApi = getWriteApi();
   const ts = new Date(reading.timestamp).getTime();
@@ -380,7 +383,7 @@ async function writeSmartToInflux(driveRow: DriveRow, reading: SmartReading): Pr
 
 /**
  * Read fresh SMART data from the device, evaluate alerts against the persisted
- * cache, then update the cache. Does NOT write to InfluxDB and does NOT
+ * cache, then update the cache. Does NOT add to the history and does NOT
  * broadcast a WS event. Use this for warm-up / cache population.
  *
  * Alerts must be evaluated here too: the cache survives restarts, so a drive
@@ -432,10 +435,10 @@ export async function getAllCachedSmartEvents(): Promise<SmartUpdatedEvent[]> {
 }
 
 /**
- * Full scheduled poll for one drive: read → cache → InfluxDB → broadcast.
- * Only call this from the scheduler. This is the sole writer to InfluxDB for SMART data.
+ * Full scheduled poll for one drive: read → cache → history → InfluxDB → broadcast.
+ * Only call this from the scheduler. This is the sole writer of SMART history.
  * Resolves to null when the drive is unknown or was skipped because it is in standby;
- * a skipped drive keeps its cached reading and gets no InfluxDB point for this tick.
+ * a skipped drive keeps its cached reading and gets no history point for this tick.
  */
 export async function scheduledSmartPoll(
   driveId: number,
@@ -449,6 +452,7 @@ export async function scheduledSmartPoll(
   if (!reading) return null;
   await evaluateAndNotify(driveId, reading);   // reads old cache before update
   await updateSmartCache(driveId, reading);
+  recordSmartReading(driveId, reading);        // SQLite history, before anything that can fail remotely
   await writeSmartToInflux(driveRow, reading);
 
   const health = deriveHealth(reading);
@@ -494,7 +498,7 @@ async function sweepConnectedDrives(
 
 /**
  * Warm up the SQLite cache for all connected drives on startup.
- * Does NOT write to InfluxDB — the scheduler's first tick handles that.
+ * Does NOT add to the history — the scheduler's first tick handles that.
  */
 export async function refreshAllSmart(): Promise<void> {
   await sweepConnectedDrives('SMART cache warm-up', refreshSmartForDrive);
@@ -511,107 +515,4 @@ export function getSmartCacheRow(driveId: number): SmartCacheRow | null {
     .prepare<[number], SmartCacheRow>('SELECT * FROM smart_cache WHERE drive_id = ?')
     .get(driveId);
   return row ?? null;
-}
-
-/** Query the latest SMART attribute snapshot for a drive serial from InfluxDB. */
-export async function getLatestSmartAttributes(serial: string): Promise<SmartAttribute[]> {
-  const queryApi = getQueryApi();
-
-  // The flux template tag renders every interpolated value as an escaped
-  // literal, so nothing from the caller can alter the query structure.
-  const query = flux`
-    from(bucket: ${config.influx.bucket})
-      |> range(start: -30d)
-      |> filter(fn: (r) => r._measurement == "smart_attributes")
-      |> filter(fn: (r) => r.serial == ${serial})
-      |> last()
-  `;
-
-  // Collect the latest value per (attr_id, attr_name) × _field combination,
-  // then assemble one SmartAttribute per unique (attr_id, attr_name) pair.
-  const byAttr = new Map<string, SmartAttribute>();
-
-  await queryApi.collectRows(query, (values, tableMeta) => {
-    const obj    = tableMeta.toObject(values) as Record<string, unknown>;
-    const attrId = Number(obj['attr_id'] ?? 0);
-    const name   = String(obj['attr_name'] ?? '');
-    const field  = String(obj['_field'] ?? '');
-    const val    = Number(obj['_value'] ?? 0);
-
-    const key = `${attrId}:${name}`;
-    if (!byAttr.has(key)) {
-      byAttr.set(key, { attrId, name, value: 0, worst: 0, threshold: 0, rawValue: 0, failing: false });
-    }
-    const entry = byAttr.get(key)!;
-    switch (field) {
-      case 'value':     entry.value     = val;        break;
-      case 'worst':     entry.worst     = val;        break;
-      case 'threshold': entry.threshold = val;        break;
-      case 'raw_value': entry.rawValue  = val;        break;
-      case 'failing':   entry.failing   = val !== 0;  break;
-    }
-    return undefined;
-  });
-
-  return Array.from(byAttr.values());
-}
-
-/** Query SMART history from InfluxDB for a given drive and attribute */
-export async function getSmartHistory(
-  serialNumber: string,
-  attrName: string | null,
-  from: string,
-  to: string,
-): Promise<Array<{ timestamp: string; attrId: number; name: string; value: number; rawValue: number }>> {
-  const queryApi = getQueryApi();
-
-  // These attributes are stored as top-level fields on smart_readings for ALL drive types
-  // (both SATA and NVMe). Everything else lives in smart_attributes (drive-type-specific).
-  const READINGS_FIELD_MAP: Record<string, string> = {
-    temperature:       'temperature',
-    Power_On_Hours:    'power_on_hours',
-    Power_Cycle_Count: 'power_cycle_count',
-  };
-
-  const readingsField = attrName ? (READINGS_FIELD_MAP[attrName] ?? null) : 'temperature';
-  const useReadings   = readingsField !== null;
-
-  // Every caller-supplied value (time bounds, serial, attribute name) goes
-  // through the flux template tag, which renders it as an escaped literal.
-  // Time bounds are additionally validated by fluxTime (and by the route
-  // schema) so only durations, RFC 3339 timestamps, or now() get this far.
-  const selectStages = readingsField !== null
-    ? flux`
-      |> filter(fn: (r) => r._measurement == "smart_readings")
-      |> filter(fn: (r) => r._field == ${readingsField})`
-    : flux`
-      |> filter(fn: (r) => r._measurement == "smart_attributes")
-      |> filter(fn: (r) => r.attr_name == ${attrName ?? ''})
-      |> filter(fn: (r) => r._field == "value" or r._field == "raw_value")`;
-
-  const query = flux`
-    from(bucket: ${config.influx.bucket})
-      |> range(start: ${fluxTime(from)}, stop: ${fluxTime(to)})
-      |> filter(fn: (r) => r.serial == ${serialNumber})
-      ${selectStages}
-      |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")
-      |> sort(columns: ["_time"])
-  `;
-
-  const rows: Array<{ timestamp: string; attrId: number; name: string; value: number; rawValue: number }> = [];
-  await queryApi.collectRows(query, (values, tableMeta) => {
-    const obj = tableMeta.toObject(values) as Record<string, unknown>;
-    const val = useReadings
-      ? Number(obj[readingsField!] ?? 0)
-      : Number(obj['value'] ?? 0);
-    rows.push({
-      timestamp: String(obj['_time'] ?? ''),
-      attrId:    Number(obj['attr_id'] ?? 0),
-      name:      String(obj['attr_name'] ?? attrName ?? 'temperature'),
-      value:     val,
-      rawValue:  useReadings ? val : Number(obj['raw_value'] ?? 0),
-    });
-    return undefined;
-  });
-  return rows;
 }

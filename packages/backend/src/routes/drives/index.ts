@@ -3,14 +3,16 @@ import { and, eq, desc, inArray } from 'drizzle-orm';
 import { getDb } from '../../db';
 import { drives, benchmarkRuns, driveDisplayPrefs, settings } from '../../db/schema.js';
 import { scanDisks, registerDrives, getDriveSummaries } from '../../services/diskDiscovery.js';
-import { getSmartReadingFromCache, getSmartHistory } from '../../services/smartService.js';
+import { getSmartReadingFromCache } from '../../services/smartService.js';
+import { getSmartHistory } from '../../services/smartHistory.js';
+import { InvalidTimeBoundError } from '../../utils/timeBound.js';
 import {
   createRun, executeBenchmark, getRunDetail, getDriveSeries, deleteRun, purgeAllRuns, BenchmarkBusyError,
 } from '../../services/benchmarkEngine.js';
 import { getActiveBenchmark } from '../../services/benchmarkLock.js';
 import { getRuntimeSettings } from '../../services/settingsService.js';
 import {
-  driveIdParams, runParams, numPoints, dashboardPreset, positiveInt, nullableShortText, fluxTimeBound,
+  driveIdParams, runParams, numPoints, dashboardPreset, positiveInt, nullableShortText, timeBound,
 } from '../schemas.js';
 import type { Drive, DriveSummary, BenchmarkRun, DashboardPreset } from '@sectorama/shared';
 
@@ -175,8 +177,8 @@ export async function driveRoutes(app: FastifyInstance): Promise<void> {
           type:       'object',
           properties: {
             attr: attrName,
-            from: { ...fluxTimeBound, default: '-7d' },
-            to:   { ...fluxTimeBound, default: 'now()' },
+            from: { ...timeBound, default: '-7d' },
+            to:   { ...timeBound, default: 'now()' },
           },
         },
       },
@@ -186,13 +188,13 @@ export async function driveRoutes(app: FastifyInstance): Promise<void> {
       const driveRow = await db.query.drives.findFirst({ where: eq(drives.driveId, req.params.driveId) });
       if (!driveRow) return reply.status(404).send({ error: 'Drive not found' });
 
-      const history = await getSmartHistory(
-        driveRow.serialNumber,
-        req.query.attr ?? null,
-        req.query.from,
-        req.query.to,
-      );
-      return reply.send(history);
+      try {
+        return reply.send(getSmartHistory(driveRow.driveId, req.query.attr ?? null, req.query.from, req.query.to));
+      } catch (err) {
+        // Well-formed but impossible, e.g. month 13: the schema pattern cannot catch it.
+        if (err instanceof InvalidTimeBoundError) return reply.status(400).send({ error: err.message });
+        throw err;
+      }
     },
   );
 

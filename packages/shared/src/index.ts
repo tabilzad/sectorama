@@ -540,8 +540,20 @@ export interface TemperatureDefaults {
     tooHotCelsius: number;   // Hot → Too Hot
 }
 
+/** Longest SMART history retention that can be configured, in days (ten years). */
+export const SMART_HISTORY_RETENTION_MAX_DAYS = 3650;
+
+export interface SmartHistorySettings {
+    /**
+     * Days of SMART history kept for the charts. Older readings are removed
+     * once a day; 0 keeps everything. Default: 180.
+     */
+    retentionDays: number;
+}
+
 export interface RuntimeSettings {
     smartPolling: SmartPollingSettings;
+    smartHistory: SmartHistorySettings;
     benchmark: BenchmarkSettings;
     temperature: TemperatureDefaults;
 }
@@ -549,6 +561,7 @@ export interface RuntimeSettings {
 /** Built-in defaults, shared so the UI can render sensibly before the server answers. */
 export const RUNTIME_SETTINGS_DEFAULTS: RuntimeSettings = {
     smartPolling: { skipStandby: true, intervalMinutes: 5, concurrency: 4 },
+    smartHistory: { retentionDays: 180 },
     benchmark:    { defaultNumPoints: 11 },
     temperature:  { normalCelsius: 25, warmCelsius: 40, alertCelsius: 50, tooHotCelsius: 60 },
 };
@@ -557,6 +570,7 @@ export type RuntimeSettingPath =
     | 'smartPolling.skipStandby'
     | 'smartPolling.intervalMinutes'
     | 'smartPolling.concurrency'
+    | 'smartHistory.retentionDays'
     | 'benchmark.defaultNumPoints'
     | 'temperature.normalCelsius'
     | 'temperature.warmCelsius'

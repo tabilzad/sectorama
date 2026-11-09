@@ -49,7 +49,7 @@
   middle-of-disk region to eliminate outer-track bias. Latency percentiles (P50 / P95 / P99 / P99.9) are
   recorded per profile. All benchmark I/O is strictly read-only, and only one benchmark runs at a time
   so concurrent jobs can never distort each other's results
-- **SMART history** — scheduled polling stored in InfluxDB; attribute trends charted over time. Polls skip
+- **SMART history** — scheduled polling with attribute trends charted over time. Polls skip
   drives that are in standby so monitoring never spins a disk up, and query only a few drives at a time;
   interval, concurrency and the standby rule are all set from the Settings page
 - **Benchmark schedules** — cron-based per-drive or global schedules
@@ -191,6 +191,7 @@ npm test            # backend unit + API validation tests
 | `UNRAID_EMHTTP_DIR`                   | `/var/local/emhttp`     | Directory holding Unraid's `disks.ini`; used instead when present  |
 | `SMART_POLL_INTERVAL_MINUTES`         | _(unset)_               | Pins the SMART poll interval (see [Settings](#settings))          |
 | `SMART_POLL_CONCURRENCY`              | _(unset)_               | Pins the number of drives queried at the same time                |
+| `SMART_HISTORY_RETENTION_DAYS`        | _(unset)_               | Pins the number of days of SMART history kept; `0` keeps everything |
 | `BENCHMARK_NUM_POINTS`                | _(unset)_               | Pins the default number of positions sampled per run              |
 | `TEMPERATURE_ALERT_THRESHOLD_CELSIUS` | _(unset)_               | Pins the default temperature alert threshold                      |
 
@@ -206,10 +207,11 @@ restarts and need no redeploy to change:
 | Skip drives in standby  | on      | Scheduled polls never spin a sleeping disk up                                           |
 | Poll interval           | 5 min   | Takes effect immediately; the poller is rescheduled without a restart                   |
 | Drives polled at once   | 4       | Upper bound on simultaneous `smartctl` processes                                        |
+| SMART history retention | 180 days | Older readings are removed by a clean-up that runs once a day; `0` keeps everything    |
 | Default sample points   | 11      | Used by manual runs and new schedules that do not choose their own value                |
 | Temperature defaults    | 25 / 40 / 50 / 60 °C | Zones for drives without per-drive settings; the Warm → Hot boundary (50) is the alert threshold |
 
-The last four can also be **pinned** with the environment variables in the table above. A non-blank value wins over
+All but the first can also be **pinned** with the environment variables in the table above. A non-blank value wins over
 the UI and the field is shown read-only with the variable's name; unset or blank it to hand control back to the UI.
 The compose files pass the variables through from `.env` as blank-by-default, so an existing `.env` keeps working.
 
@@ -219,8 +221,8 @@ The compose files pass the variables through from `.env` as blank-by-default, so
 
 | Store                         | What lives there                                                                                                                        |
 |-------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| **SQLite** (`better-sqlite3`) | Drive registry, benchmark run metadata, schedules, latest SMART cache, notification channels, subscriptions, per-drive alert thresholds |
-| **InfluxDB v2**               | SMART attribute history, benchmark speed points, benchmark profile results                                                              |
+| **SQLite** (`better-sqlite3`) | Drive registry, benchmark run metadata, schedules, latest SMART cache, SMART history, notification channels, subscriptions, per-drive alert thresholds |
+| **InfluxDB v2**               | Benchmark speed points, benchmark profile results, and a copy of every SMART reading                                                    |
 
 ---
 

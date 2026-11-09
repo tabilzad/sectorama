@@ -152,6 +152,42 @@ export function initDb(): void {
       sent_at         TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_alert_deliveries_due ON alert_deliveries(status, next_attempt_at);
+
+    -- SMART history (see services/smartHistory.ts). ts is Unix time in milliseconds.
+    -- One row per scheduled poll per drive:
+    CREATE TABLE IF NOT EXISTS smart_reading_history (
+      drive_id             INTEGER NOT NULL REFERENCES drives(drive_id) ON DELETE CASCADE,
+      ts                   INTEGER NOT NULL,
+      temperature          REAL,
+      power_on_hours       INTEGER,
+      power_cycle_count    INTEGER,
+      reallocated_sectors  INTEGER,
+      pending_sectors      INTEGER,
+      uncorrectable_errors INTEGER,
+      health_passed        INTEGER,
+      PRIMARY KEY (drive_id, ts)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS smart_attr_names (
+      attr_key INTEGER PRIMARY KEY,
+      attr_id  INTEGER NOT NULL,
+      name     TEXT    NOT NULL,
+      UNIQUE (attr_id, name)
+    );
+
+    -- One row per change of an attribute; a NULL value marks the poll at which
+    -- the drive stopped reporting it:
+    CREATE TABLE IF NOT EXISTS smart_attr_history (
+      drive_id  INTEGER NOT NULL REFERENCES drives(drive_id) ON DELETE CASCADE,
+      attr_key  INTEGER NOT NULL REFERENCES smart_attr_names(attr_key),
+      ts        INTEGER NOT NULL,
+      value     INTEGER,
+      worst     INTEGER,
+      threshold INTEGER,
+      raw_value INTEGER,
+      failing   INTEGER,
+      PRIMARY KEY (drive_id, attr_key, ts)
+    ) WITHOUT ROWID;
   `);
 
   // Additive migration: add zone columns to pre-existing databases.

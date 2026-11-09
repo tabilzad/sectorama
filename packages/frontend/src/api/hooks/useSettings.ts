@@ -22,7 +22,7 @@ export function useSetCommunitySharingEnabled() {
 }
 
 /**
- * Polling, benchmark and temperature defaults, with the built-in defaults and
+ * Polling, history retention, benchmark and temperature defaults, with the built-in defaults and
  * the fields pinned by the container environment. Also read by the drive and
  * history pages for their temperature-zone fallbacks.
  */

@@ -1,5 +1,5 @@
 import { ALERT_TYPES, CHANNEL_TYPES, DASHBOARD_PRESETS } from '@sectorama/shared';
-import { FLUX_TIME_PATTERN } from '../db/flux.js';
+import { TIME_BOUND_PATTERN } from '../utils/timeBound.js';
 
 // JSON Schema fragments shared by the route definitions.
 //
@@ -32,5 +32,5 @@ export const alertType       = { type: 'string', enum: [...ALERT_TYPES] } as con
 export const channelType     = { type: 'string', enum: [...CHANNEL_TYPES] } as const;
 export const dashboardPreset = { type: 'string', enum: [...DASHBOARD_PRESETS] } as const;
 
-/** A Flux time bound: relative duration, RFC 3339 timestamp, or now(). */
-export const fluxTimeBound = { type: 'string', maxLength: 40, pattern: FLUX_TIME_PATTERN } as const;
+/** A history time bound: relative duration (-7d), RFC 3339 timestamp, or now(). */
+export const timeBound = { type: 'string', maxLength: 40, pattern: TIME_BOUND_PATTERN } as const;
