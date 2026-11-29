@@ -44,6 +44,17 @@ function isHttpUrl(value: unknown): value is string {
   }
 }
 
+/** True for a URL carrying user:password@ (or user@). */
+function hasCredentials(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.username !== '' || url.password !== '';
+  } catch {
+    return false;
+  }
+}
+
 function isNonEmptyString(value: unknown, maxLength: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
@@ -56,6 +67,13 @@ function isNonEmptyString(value: unknown, maxLength: number): value is string {
 function validateChannelConfig(type: ChannelType, cfg: unknown): string | null {
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return 'Config must be an object';
   const obj = cfg as Record<string, unknown>;
+  // fetch refuses URLs with user:password@ outright, so such a channel could never
+  // deliver, and the error would carry the password into logs and the history.
+  for (const field of ['url', 'webhookUrl', 'serverUrl']) {
+    if (hasCredentials(obj[field])) {
+      return 'Put credentials in the token or authentication fields, not in the URL';
+    }
+  }
   if (type === 'webhook') {
     if (!isHttpUrl(obj['url'])) return 'Webhook config requires a valid http(s) url';
     const auth = obj['auth'];
@@ -161,7 +179,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
   // PUT /api/v1/notifications/channels/:id
   app.put<{
     Params: IdParams;
-    Body:   { name?: string; config?: unknown; enabled?: boolean };
+    Body:   { name?: string; type?: ChannelType; config?: unknown; enabled?: boolean };
   }>(
     '/api/v1/notifications/channels/:id',
     {
@@ -171,6 +189,8 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
           type:       'object',
           properties: {
             name:    shortText,
+            // Accepted only when it matches: a channel's type cannot change.
+            type:    channelType,
             config:  { type: 'object' },
             enabled: { type: 'boolean' },
           },
@@ -185,6 +205,14 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
         where: eq(notificationChannels.id, id),
       });
       if (!existing) return reply.status(404).send({ error: 'Channel not found' });
+
+      // Slack and Discord share a config shape, so a changed type would otherwise
+      // pass validation and be saved under the old type, and every delivery fail.
+      if (req.body.type !== undefined && req.body.type !== existing.type) {
+        return reply.status(400).send({
+          error: `This is a ${existing.type} channel; a channel's type cannot be changed. Add a new channel instead.`,
+        });
+      }
 
       if (req.body.config !== undefined) {
         const configError = validateChannelConfig(existing.type as ChannelType, req.body.config);

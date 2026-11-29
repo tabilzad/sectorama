@@ -121,6 +121,8 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                   type="button"
                   role="radio"
                   aria-checked={type === t.type}
+                  disabled={!!initial && t.type !== initial.type}
+                  title={initial && t.type !== initial.type ? "To use another service, add a new channel" : undefined}
                   onClick={() => setType(t.type)}
                   className={`py-2 rounded-lg text-sm font-medium border transition-colors ${
                     type === t.type
@@ -179,7 +181,7 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                 value={ntfyTopic}
                 onChange={e => setNtfyTopic(e.target.value)}
                 placeholder="e.g. nas-alerts-7f3k9q"
-                pattern="[-_A-Za-z0-9]{1,64}"
+                pattern="[A-Za-z0-9_-]{1,64}"
                 title="1-64 letters, digits, - or _"
                 extraClassName="font-mono"
               />
