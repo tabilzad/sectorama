@@ -134,7 +134,7 @@ export default function Layout() {
       body: `Run #${lastBenchmarkDone.runId} finished`,
       tag: `benchmark-${lastBenchmarkDone.runId}`,
     });
-  }, [lastBenchmarkDone]);
+  }, [lastBenchmarkDone, showToast]);
 
   useEffect(() => {
     if (lastSmartEvent?.health !== 'failed') return;
@@ -146,7 +146,7 @@ export default function Layout() {
       body: `Drive ${lastSmartEvent.driveId} health FAILED`,
       tag: `drive-health-${lastSmartEvent.driveId}`,
     });
-  }, [lastSmartEvent]);
+  }, [lastSmartEvent, showToast]);
 
   return (
     <div className="min-h-screen flex flex-col">

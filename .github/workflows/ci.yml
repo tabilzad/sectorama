@@ -30,5 +30,9 @@ jobs:
       - name: Typecheck all workspaces
         run: npm run typecheck
 
+      # Errors fail the build; warnings are reported but do not.
+      - name: Lint
+        run: npm run lint
+
       - name: Test
         run: npm test
