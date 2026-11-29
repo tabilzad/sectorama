@@ -14,6 +14,7 @@ import { getRuntimeSettings } from '../settingsService.js';
 import { evaluateAlerts } from './alertEvaluator.js';
 import { createChannel } from './channelFactory.js';
 import { sendPushToAll } from '../pushService.js';
+import { currentSlowdownAlert, trendAlert } from '../benchmarkTrend.js';
 import type { AlertEventRow, DriveRow } from '../../db/schema.js';
 import type {
   Alert,
@@ -33,6 +34,7 @@ import type {
 export function parentAlertType(type: AlertEventType): AlertType {
   if (type === 'temperature_recovery') return 'temperature';
   if (type === 'drive_returned')       return 'drive_missing';
+  if (type === 'benchmark_recovered')  return 'benchmark_regression';
   return type;
 }
 
@@ -91,7 +93,7 @@ async function attemptDelivery(target: DeliveryTarget, alert: Alert, now: Date):
 
 /** Browser push has its own delivery semantics (the push service retries), so it stays fire-and-forget. */
 function pushToBrowsers(alert: Alert): void {
-  const allClear = alert.type === 'temperature_recovery' || alert.type === 'drive_returned';
+  const allClear = alert.type === 'temperature_recovery' || alert.type === 'drive_returned' || alert.type === 'benchmark_recovered';
   sendPushToAll({
     title: `${allClear ? '✅' : '⚠️'} ${alert.driveModel}`,
     body:  alert.message,
@@ -362,6 +364,26 @@ export async function evaluateAndNotifyNewChannel(
       await recordAndDispatch(alert, { onlyChannelId: channelId });
     }
   }
+
+  // A drive already reading slower than usual: tell the new subscriber now
+  // rather than only at the next slowdown, which may never come.
+  if (subscribedTypes.has('benchmark_regression') && (!forTypes || forTypes.includes('benchmark_regression'))) {
+    for (const driveRow of allDrives) {
+      const alert = currentSlowdownAlert(driveRow);
+      if (alert) await recordAndDispatch(alert, { onlyChannelId: channelId });
+    }
+  }
+}
+
+/**
+ * Check a drive's speed trend after a completed benchmark run and alert when
+ * the run confirms a slowdown or ends one (see benchmarkTrend.ts).
+ */
+export async function evaluateSpeedTrend(driveId: number): Promise<void> {
+  const driveRow = await getDb().query.drives.findFirst({ where: eq(drives.driveId, driveId) });
+  if (!driveRow) return;
+  const alert = trendAlert(driveRow);
+  if (alert) await recordAndDispatch(alert);
 }
 
 /**

@@ -8,6 +8,8 @@ const TYPE_LABEL: Record<AlertEventType, string> = {
   temperature_recovery: 'Temperature recovered',
   drive_missing:        'Drive missing',
   drive_returned:       'Drive returned',
+  benchmark_regression: 'Slower than usual',
+  benchmark_recovered:  'Speed back to normal',
   benchmark_complete:   'Benchmark report',
 };
 

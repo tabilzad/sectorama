@@ -271,6 +271,7 @@ Sectorama can push alerts to external services when a drive's health or temperat
 | `smart_attribute`    | A predictive counter grows (reallocated, pending or uncorrectable sectors; NVMe media errors), an attribute starts reporting failure (ATA `when_failed`, NVMe critical warning or spare below threshold), or an advisory attribute needs attention (e.g. NVMe wear ≥ 90 %) |
 | `temperature`        | Drive temperature transitions from at-or-below the threshold to above it; the recovery below it is sent to the same channels |
 | `drive_missing`      | A registered drive is no longer listed by the host (checked before every SMART poll and at startup); its return is sent to the same channels |
+| `benchmark_regression` | Two benchmark runs in a row read more than 20 % below the drive's usual speed (the median of its earlier runs; at least five completed runs are needed). The usual speed is frozen when a slowdown starts, so a drive that stays slow keeps counting as slow; its return to normal is sent to the same channels. The drive page shows a *Slower than usual* badge meanwhile |
 | `benchmark_complete` | A scheduled benchmark run finishes (completed or failed), with a summary report |
 
 Alerts are **transition-only**: they fire once when a condition first occurs and are silent until the condition clears

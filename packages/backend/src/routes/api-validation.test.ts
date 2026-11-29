@@ -3,7 +3,8 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from 'fastify';
 import { buildApp } from '../app.js';
-import { initDb } from '../db/index.js';
+import { getDb, initDb } from '../db/index.js';
+import { scanDisks, registerDrives } from '../services/diskDiscovery.js';
 
 let app: FastifyInstance;
 
@@ -281,5 +282,24 @@ describe('notification channel settings', () => {
   it('rejects a Discord webhook URL that is not http(s)', async () => {
     const res = await create('discord', { webhookUrl: 'javascript:alert(1)' });
     assert.equal(res.statusCode, 400);
+  });
+});
+
+describe('benchmark speed trend', () => {
+  let driveId: number;
+  before(async () => {
+    await registerDrives(await scanDisks());   // DISK_DISCOVERY_MOCK=true → mock drives
+    driveId = (await getDb().query.drives.findFirst())!.driveId;
+  });
+
+  it('answers for a known drive, waiting for enough runs at first', async () => {
+    const res = await call('GET', `/api/v1/disks/${driveId}/benchmarks/trend`);
+    assert.equal(res.statusCode, 200);
+    assert.equal(body(res).status, 'insufficient');
+  });
+
+  it('answers 404 for an unknown drive', async () => {
+    const res = await call('GET', '/api/v1/disks/999999/benchmarks/trend');
+    assert.equal(res.statusCode, 404);
   });
 });

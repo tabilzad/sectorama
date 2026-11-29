@@ -104,10 +104,11 @@ export function useLiveFeed(): LiveFeedState {
             // ['disks'] includes lastBenchmarkRun per DriveSummary — update it now.
             void queryClient.invalidateQueries({ queryKey: ['disks'] });
             void queryClient.invalidateQueries({ queryKey: ['stats'] });
-            // Invalidate run detail so chart fetches InfluxDB data now that it's fully written.
+            // Refetch the run detail now that all of its results are stored.
             void queryClient.invalidateQueries({ queryKey: ['benchmark-run', event.runId] });
-            // Refresh the full series overlay now that a new run's data is in InfluxDB.
+            // Refresh the full series overlay and the speed trend with the new run included.
             void queryClient.invalidateQueries({ queryKey: ['drive-benchmark-series', event.driveId] });
+            void queryClient.invalidateQueries({ queryKey: ['benchmark-trend', event.driveId] });
             // Remove from active-benchmark-runs map.
             const prev = queryClient.getQueryData<Record<number, number>>(['active-benchmark-runs']) ?? {};
             const next = { ...prev };

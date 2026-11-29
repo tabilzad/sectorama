@@ -10,6 +10,7 @@ import {
   createRun, executeBenchmark, getRunDetail, getDriveSeries, deleteRun, purgeAllRuns, BenchmarkBusyError,
 } from '../../services/benchmarkEngine.js';
 import { getActiveBenchmark } from '../../services/benchmarkLock.js';
+import { speedTrend } from '../../services/benchmarkTrend.js';
 import { getRuntimeSettings } from '../../services/settingsService.js';
 import {
   driveIdParams, runParams, numPoints, dashboardPreset, positiveInt, nullableShortText, timeBound,
@@ -287,6 +288,18 @@ export async function driveRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
       const series = await getDriveSeries(req.params.driveId);
       return reply.send(series);
+    },
+  );
+
+  // GET /api/v1/disks/:driveId/benchmarks/trend — read speed against the drive's usual speed
+  // (registered before /:runId so "trend" is not taken for a run id)
+  app.get<{ Params: DriveIdParams }>(
+    '/api/v1/disks/:driveId/benchmarks/trend',
+    { schema: { params: driveIdParams } },
+    async (req, reply) => {
+      const driveRow = await getDb().query.drives.findFirst({ where: eq(drives.driveId, req.params.driveId) });
+      if (!driveRow) return reply.status(404).send({ error: 'Drive not found' });
+      return reply.send(speedTrend(driveRow.driveId));
     },
   );
 
