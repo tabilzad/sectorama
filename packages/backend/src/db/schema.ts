@@ -38,6 +38,9 @@ export const benchmarkRuns = sqliteTable('benchmark_runs', {
   triggerType:  text('trigger_type').notNull().default('manual'),
   numPoints:    integer('num_points').notNull().default(11),
   errorMessage: text('error_message'),
+  // Set once the run's results are in benchmark_points / benchmark_profile_results
+  // (see services/benchmarkResults.ts); runs from before those tables start unset.
+  resultsStored: integer('results_stored', { mode: 'boolean' }).notNull().default(false),
 });
 
 // ─── BenchmarkSchedules ──────────────────────────────────────────────────────
