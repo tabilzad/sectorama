@@ -217,17 +217,28 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * How far past a run's start its InfluxDB results are looked for. They were
+ * written within seconds of the start; an hour leaves ample margin.
+ */
+const LEGACY_WINDOW_SECS = 3_600;
+
 /** Read one run's results from InfluxDB, where runs recorded before the SQLite tables kept them. */
 export async function fetchLegacyResults(runId: number, startedAt: string): Promise<RunResults> {
   const queryApi  = getQueryApi();
-  // Results were written with timestamps at and just after the run's start.
-  const startSecs = Math.floor(new Date(startedAt).getTime() / 1000) - 60;
+  // Results were written with timestamps within a few seconds after the run's
+  // start (start + sample index, in ms). Bounding the range on both sides keeps
+  // each lookup to the shard holding that moment, instead of scanning every
+  // shard from then until now on an install with months of history.
+  const startMs   = new Date(startedAt).getTime();
+  const startSecs = Math.floor(startMs / 1000) - 60;
+  const stopSecs  = Math.floor(startMs / 1000) + LEGACY_WINDOW_SECS;
   const run       = String(runId);
 
   // The flux template tag renders every interpolated value as an escaped literal.
   const curveQuery = flux`
     from(bucket: ${config.influx.bucket})
-      |> range(start: ${startSecs})
+      |> range(start: ${startSecs}, stop: ${stopSecs})
       |> filter(fn: (r) => r._measurement == "benchmark_points")
       |> filter(fn: (r) => r.run_id == ${run})
   `;
@@ -250,7 +261,7 @@ export async function fetchLegacyResults(runId: number, startedAt: string): Prom
 
   const profileQuery = flux`
     from(bucket: ${config.influx.bucket})
-      |> range(start: ${startSecs})
+      |> range(start: ${startSecs}, stop: ${stopSecs})
       |> filter(fn: (r) => r._measurement == "benchmark_profiles")
       |> filter(fn: (r) => r.run_id == ${run})
   `;
