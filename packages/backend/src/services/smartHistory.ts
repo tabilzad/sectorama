@@ -30,6 +30,12 @@ export interface SmartHistoryPoint {
   name:      string;
   value:     number;
   rawValue:  number;
+  /**
+   * Only on points that summarise a time window (long ranges): the highest
+   * value in the window, while `value` is its average and `rawValue` its
+   * highest raw value.
+   */
+  peak?:     number;
 }
 
 const DAY_MS = 86_400_000;
@@ -40,7 +46,7 @@ const DAY_MS = 86_400_000;
  * else lives in `smart_attr_history`. The column names are fixed here and are
  * never taken from a request.
  */
-const READING_COLUMNS = new Map<string, string>([
+export const READING_COLUMNS: ReadonlyMap<string, string> = new Map<string, string>([
   ['temperature',       'temperature'],
   ['Power_On_Hours',    'power_on_hours'],
   ['Power_Cycle_Count', 'power_cycle_count'],
@@ -103,6 +109,9 @@ function prepare(db: Database.Database) {
     ),
     deleteAttrBefore: db.prepare('DELETE FROM smart_attr_history WHERE drive_id = ? AND attr_key = ? AND ts < ?'),
     deleteAttrAt:     db.prepare('DELETE FROM smart_attr_history WHERE drive_id = ? AND attr_key = ? AND ts = ?'),
+    earliestReading:  db.prepare<[number], { ts: number }>(
+      'SELECT ts FROM smart_reading_history WHERE drive_id = ? ORDER BY ts LIMIT 1',
+    ),
   };
 }
 
@@ -221,9 +230,22 @@ export function getSmartHistory(
   from:     string,
   to:       string,
 ): SmartHistoryPoint[] {
-  const now   = Date.now();
-  const start = resolveTimeBound(from, now);
-  const stop  = resolveTimeBound(to, now);
+  const now = Date.now();
+  return getSmartHistoryBetween(driveId, attrName, resolveTimeBound(from, now), resolveTimeBound(to, now));
+}
+
+/** Time of the oldest SMART reading stored for a drive (Unix ms), or null when there is none. */
+export function earliestSmartReading(driveId: number): number | null {
+  return statements().earliestReading.get(driveId)?.ts ?? null;
+}
+
+/** getSmartHistory between two instants in Unix ms (start inclusive, stop exclusive). */
+export function getSmartHistoryBetween(
+  driveId:  number,
+  attrName: string | null,
+  start:    number,
+  stop:     number,
+): SmartHistoryPoint[] {
   if (!(start < stop)) return [];
 
   const s    = statements();

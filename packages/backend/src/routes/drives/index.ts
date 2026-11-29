@@ -4,7 +4,7 @@ import { getDb } from '../../db';
 import { drives, benchmarkRuns, driveDisplayPrefs, settings } from '../../db/schema.js';
 import { scanDisks, registerDrives, getDriveSummaries } from '../../services/diskDiscovery.js';
 import { getSmartReadingFromCache } from '../../services/smartService.js';
-import { getSmartHistory } from '../../services/smartHistory.js';
+import { readSmartHistory } from '../../services/smartHistoryReader.js';
 import { InvalidTimeBoundError } from '../../utils/timeBound.js';
 import {
   createRun, executeBenchmark, getRunDetail, getDriveSeries, deleteRun, purgeAllRuns, BenchmarkBusyError,
@@ -189,7 +189,7 @@ export async function driveRoutes(app: FastifyInstance): Promise<void> {
       if (!driveRow) return reply.status(404).send({ error: 'Drive not found' });
 
       try {
-        return reply.send(getSmartHistory(driveRow.driveId, req.query.attr ?? null, req.query.from, req.query.to));
+        return reply.send(await readSmartHistory(driveRow, req.query.attr ?? null, req.query.from, req.query.to));
       } catch (err) {
         // Well-formed but impossible, e.g. month 13: the schema pattern cannot catch it.
         if (err instanceof InvalidTimeBoundError) return reply.status(400).send({ error: err.message });

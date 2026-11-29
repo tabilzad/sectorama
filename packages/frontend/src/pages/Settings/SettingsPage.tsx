@@ -288,10 +288,10 @@ export default function SettingsPage() {
         {/* ── SMART history ───────────────────────────────────────────────── */}
         <Card
           title="SMART history"
-          description="How long the readings behind the history charts are kept."
+          description="The 24-hour and 7-day charts show every poll from Sectorama's own database. Longer ranges are read from InfluxDB, which keeps readings for its own retention period."
         >
           <SettingRow
-            label="Keep history for"
+            label="Keep detailed history for"
             hint={`Older readings are removed by a clean-up that runs once a day, so a change takes effect at the next run. 0 keeps everything. Default: ${defaults.smartHistory.retentionDays} days.`}
             lockedBy={lockedBy('smartHistory.retentionDays')}
           >
