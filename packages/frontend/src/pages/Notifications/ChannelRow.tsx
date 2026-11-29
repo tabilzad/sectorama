@@ -19,6 +19,7 @@ const ALERT_TYPES: { type: AlertType; label: string }[] = [
     { type: 'smart_attribute',    label: 'SMART attribute changes'  },
     { type: 'temperature',        label: 'Temperature'              },
     { type: 'drive_missing',      label: 'Drive missing / returned' },
+    { type: 'benchmark_regression', label: 'Slower than usual'      },
     { type: 'benchmark_complete', label: 'Benchmark reports'        },
 ];
 
