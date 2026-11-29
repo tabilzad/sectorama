@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { UseQueryResult } from '@tanstack/react-query';
+import { useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { RUNTIME_SETTINGS_DEFAULTS } from '@sectorama/shared';
 import { useSmartHistoryFirst, type SmartHistoryPoint } from '@/api/hooks/useSmart.ts';
 import { useRuntimeSettings } from '@/api/hooks/useSettings';
@@ -29,6 +29,17 @@ interface HistoryChartBodyProps {
 export default function HistoryChartBody({
   driveId, attr, attrLabel, rangeLabel, history, loading, height, zoneConfig, onShowAll,
 }: HistoryChartBodyProps) {
+  const queryClient = useQueryClient();
+
+  // A failure is rarely one chart's alone (the server was down or restarting),
+  // so Retry reloads every chart on the page that failed, not just this one:
+  // with twelve drives in the All view, one click instead of twelve.
+  const retryFailed = () => queryClient.refetchQueries({
+    queryKey:  ['smart-history'],
+    type:      'active',
+    predicate: q => q.state.status === 'error',
+  });
+
   if (history.isPending) return <>{loading}</>;
 
   if (history.isError) {
@@ -36,9 +47,9 @@ export default function HistoryChartBody({
       <StateMessage
         tone="error"
         title="Couldn't load SMART history"
-        detail={history.error.message}
+        detail={describeError(history.error.message)}
         action={
-          <ActionButton onClick={() => void history.refetch()} disabled={history.isFetching}>
+          <ActionButton onClick={() => void retryFailed()} disabled={history.isFetching}>
             {history.isFetching ? 'Retrying…' : 'Retry'}
           </ActionButton>
         }
@@ -140,6 +151,18 @@ function ActionButton({ onClick, disabled, children }: { onClick: () => void; di
       {children}
     </button>
   );
+}
+
+/**
+ * The server's own error message when it sent one. Without one (the server is
+ * down, restarting, or behind a proxy that gave up), axios only knows the
+ * status code, which tells a user nothing, so say what it means instead.
+ */
+function describeError(message: string): string {
+  if (/^Request failed with status code 5\d\d$|^Network Error$|timeout/i.test(message)) {
+    return "The Sectorama server didn't answer. It may be restarting; try again in a moment.";
+  }
+  return message;
 }
 
 function formatInterval(minutes: number): string {
