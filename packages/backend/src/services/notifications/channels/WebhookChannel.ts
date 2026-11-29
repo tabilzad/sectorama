@@ -1,5 +1,6 @@
 import type { Alert, BenchmarkCompletePayload, WebhookChannelConfig } from '@sectorama/shared';
 import type { INotificationChannel } from '../types.js';
+import { postJson } from '../alertPresentation.js';
 
 export class WebhookChannel implements INotificationChannel {
   constructor(private readonly cfg: WebhookChannelConfig) {}
@@ -15,27 +16,12 @@ export class WebhookChannel implements INotificationChannel {
     return headers;
   }
 
-  async send(alert: Alert): Promise<void> {
-    const res = await fetch(this.cfg.url, {
-      method: 'POST',
-      headers: this.buildHeaders(),
-      body: JSON.stringify(alert),
-    });
-
-    if (!res.ok) {
-      throw new Error(`Webhook POST failed: ${res.status} ${res.statusText}`);
-    }
+  // The payload is the alert or report object itself, unchanged, for receivers that parse it.
+  send(alert: Alert): Promise<void> {
+    return postJson(this.cfg.url, alert, 'Webhook', this.buildHeaders());
   }
 
-  async sendBenchmarkReport(payload: BenchmarkCompletePayload): Promise<void> {
-    const res = await fetch(this.cfg.url, {
-      method: 'POST',
-      headers: this.buildHeaders(),
-      body: JSON.stringify(payload),
-    });
-
-    if (!res.ok) {
-      throw new Error(`Webhook POST failed: ${res.status} ${res.statusText}`);
-    }
+  sendBenchmarkReport(payload: BenchmarkCompletePayload): Promise<void> {
+    return postJson(this.cfg.url, payload, 'Webhook', this.buildHeaders());
   }
 }

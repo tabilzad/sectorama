@@ -58,8 +58,8 @@ export default function NotificationsPage() {
                         <div className="card text-center py-16">
                             <p className="text-gray-400 mb-2">No notification channels configured.</p>
                             <p className="text-sm text-gray-600">
-                                Add a Webhook or Slack channel to receive alerts when drives report health failures or
-                                exceed temperature thresholds.
+                                Add a Discord, ntfy, Gotify, Slack or webhook channel to be told when a drive fails a
+                                health check, starts reallocating sectors, runs hot or disappears.
                             </p>
                         </div>
                     )

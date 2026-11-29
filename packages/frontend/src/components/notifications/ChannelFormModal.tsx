@@ -1,7 +1,10 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { FormInput } from '../ui/FormInput';
 import { FormSelect } from '../ui/FormSelect';
-import type { NotificationChannel, ChannelType, WebhookChannelConfig, SlackChannelConfig } from '@sectorama/shared';
+import type {
+  NotificationChannel, ChannelType, WebhookChannelConfig, SlackChannelConfig,
+  DiscordChannelConfig, NtfyChannelConfig, GotifyChannelConfig,
+} from '@sectorama/shared';
 
 interface Props {
   initial?: NotificationChannel;
@@ -11,40 +14,66 @@ interface Props {
 
 type AuthType = 'none' | 'basic' | 'bearer';
 
+/** Button order and labels; the services most Unraid users already run come first. */
+const TYPES: Array<{ type: ChannelType; label: string; namePlaceholder: string }> = [
+  { type: 'discord', label: 'Discord', namePlaceholder: 'e.g. #nas-alerts' },
+  { type: 'ntfy',    label: 'ntfy',    namePlaceholder: 'e.g. My phone' },
+  { type: 'gotify',  label: 'Gotify',  namePlaceholder: 'e.g. Gotify' },
+  { type: 'slack',   label: 'Slack',   namePlaceholder: 'e.g. My Slack' },
+  { type: 'webhook', label: 'Webhook', namePlaceholder: 'e.g. Home Assistant' },
+];
+
 /** Inline (non-modal) form for creating or editing a notification channel. */
 export default function ChannelForm({ initial, onSave, onCancel }: Props) {
   const [name, setName]     = useState(initial?.name ?? '');
-  const [type, setType]     = useState<ChannelType>(initial?.type ?? 'webhook');
+  const [type, setType]     = useState<ChannelType>(initial?.type ?? 'discord');
   const [saving, setSaving] = useState(false);
   const [error, setError]   = useState<string | null>(null);
 
+  const initialOf = <T,>(t: ChannelType): T | null => (initial?.type === t ? (initial.config as T) : null);
+
   // Webhook fields
-  const initWebhook = initial?.type === 'webhook' ? (initial.config as WebhookChannelConfig) : null;
+  const initWebhook = initialOf<WebhookChannelConfig>('webhook');
   const [webhookUrl, setWebhookUrl]   = useState(initWebhook?.url ?? '');
   const [authType, setAuthType]       = useState<AuthType>(initWebhook?.auth.type ?? 'none');
-  const [username, setUsername]       = useState(
-    initWebhook?.auth.type === 'basic' ? initWebhook.auth.username : '',
-  );
-  const [password, setPassword]       = useState(
-    initWebhook?.auth.type === 'basic' ? initWebhook.auth.password : '',
-  );
-  const [bearerToken, setBearerToken] = useState(
-    initWebhook?.auth.type === 'bearer' ? initWebhook.auth.token : '',
-  );
+  const [username, setUsername]       = useState(initWebhook?.auth.type === 'basic' ? initWebhook.auth.username : '');
+  const [password, setPassword]       = useState(initWebhook?.auth.type === 'basic' ? initWebhook.auth.password : '');
+  const [bearerToken, setBearerToken] = useState(initWebhook?.auth.type === 'bearer' ? initWebhook.auth.token : '');
 
-  // Slack fields
-  const initSlack = initial?.type === 'slack' ? (initial.config as SlackChannelConfig) : null;
-  const [slackUrl, setSlackUrl] = useState(initSlack?.webhookUrl ?? '');
+  // Slack and Discord: a single webhook URL each
+  const [slackUrl, setSlackUrl]     = useState(initialOf<SlackChannelConfig>('slack')?.webhookUrl ?? '');
+  const [discordUrl, setDiscordUrl] = useState(initialOf<DiscordChannelConfig>('discord')?.webhookUrl ?? '');
+
+  // ntfy
+  const initNtfy = initialOf<NtfyChannelConfig>('ntfy');
+  const [ntfyServer, setNtfyServer] = useState(initNtfy?.serverUrl ?? 'https://ntfy.sh');
+  const [ntfyTopic, setNtfyTopic]   = useState(initNtfy?.topic ?? '');
+  const [ntfyToken, setNtfyToken]   = useState(initNtfy?.token ?? '');
+
+  // Gotify
+  const initGotify = initialOf<GotifyChannelConfig>('gotify');
+  const [gotifyServer, setGotifyServer] = useState(initGotify?.serverUrl ?? '');
+  const [gotifyToken, setGotifyToken]   = useState(initGotify?.token ?? '');
 
   function buildConfig(): unknown {
-    if (type === 'webhook') {
-      let auth: WebhookChannelConfig['auth'];
-      if (authType === 'basic')       auth = { type: 'basic', username, password };
-      else if (authType === 'bearer') auth = { type: 'bearer', token: bearerToken };
-      else                            auth = { type: 'none' };
-      return { url: webhookUrl, auth } satisfies WebhookChannelConfig;
+    switch (type) {
+      case 'webhook': {
+        let auth: WebhookChannelConfig['auth'];
+        if (authType === 'basic')       auth = { type: 'basic', username, password };
+        else if (authType === 'bearer') auth = { type: 'bearer', token: bearerToken };
+        else                            auth = { type: 'none' };
+        return { url: webhookUrl, auth } satisfies WebhookChannelConfig;
+      }
+      case 'slack':   return { webhookUrl: slackUrl } satisfies SlackChannelConfig;
+      case 'discord': return { webhookUrl: discordUrl } satisfies DiscordChannelConfig;
+      case 'ntfy':
+        return {
+          serverUrl: ntfyServer.trim(),
+          topic:     ntfyTopic.trim(),
+          ...(ntfyToken.trim() ? { token: ntfyToken.trim() } : {}),
+        } satisfies NtfyChannelConfig;
+      case 'gotify':  return { serverUrl: gotifyServer.trim(), token: gotifyToken.trim() } satisfies GotifyChannelConfig;
     }
-    return { webhookUrl: slackUrl } satisfies SlackChannelConfig;
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -82,40 +111,139 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
       <form onSubmit={handleSubmit}>
         <div className="grid sm:grid-cols-2 gap-x-6 gap-y-4">
 
-          {/* Name */}
-          <FormInput
-            label="Name"
-            required
-            value={name}
-            onChange={e => setName(e.target.value)}
-            placeholder="e.g. My Slack"
-          />
-
-          {/* Type selector */}
-          <div>
+          {/* Type selector — full width, five services */}
+          <div className="sm:col-span-2">
             <label className="block text-xs text-gray-500 mb-1">Type</label>
-            <div className="flex gap-2">
-              {(['webhook', 'slack'] as ChannelType[]).map(t => (
+            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2" role="radiogroup" aria-label="Channel type">
+              {TYPES.map(t => (
                 <button
-                  key={t}
+                  key={t.type}
                   type="button"
-                  onClick={() => setType(t)}
-                  className={`flex-1 py-2 rounded-lg text-sm font-medium border transition-colors ${
-                    type === t
+                  role="radio"
+                  aria-checked={type === t.type}
+                  onClick={() => setType(t.type)}
+                  className={`py-2 rounded-lg text-sm font-medium border transition-colors ${
+                    type === t.type
                       ? 'border-accent bg-accent/10 text-white'
                       : 'border-surface-300 text-gray-500 hover:text-gray-300'
                   }`}
                 >
-                  {t === 'webhook' ? 'Webhook' : 'Slack'}
+                  {t.label}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* ── Webhook fields ── */}
+          {/* Name */}
+          <div className="sm:col-span-2">
+            <FormInput
+              label="Name"
+              required
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder={TYPES.find(t => t.type === type)?.namePlaceholder}
+            />
+          </div>
+
+          {/* ── Discord ── */}
+          {type === 'discord' && (
+            <Wide>
+              <FormInput
+                label="Discord Webhook URL"
+                required
+                type="url"
+                value={discordUrl}
+                onChange={e => setDiscordUrl(e.target.value)}
+                placeholder="https://discord.com/api/webhooks/…"
+                extraClassName="font-mono"
+              />
+              <Hint>In Discord: Server Settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.</Hint>
+            </Wide>
+          )}
+
+          {/* ── ntfy ── */}
+          {type === 'ntfy' && (
+            <>
+              <FormInput
+                label="Server URL"
+                required
+                type="url"
+                value={ntfyServer}
+                onChange={e => setNtfyServer(e.target.value)}
+                placeholder="https://ntfy.sh"
+                extraClassName="font-mono"
+              />
+              <FormInput
+                label="Topic"
+                required
+                value={ntfyTopic}
+                onChange={e => setNtfyTopic(e.target.value)}
+                placeholder="e.g. nas-alerts-7f3k9q"
+                pattern="[-_A-Za-z0-9]{1,64}"
+                title="1-64 letters, digits, - or _"
+                extraClassName="font-mono"
+              />
+              <Wide>
+                <FormInput
+                  label="Access token (optional)"
+                  value={ntfyToken}
+                  onChange={e => setNtfyToken(e.target.value)}
+                  placeholder="tk_…"
+                  extraClassName="font-mono"
+                />
+                <Hint>
+                  Subscribe to the same topic in the ntfy app. Topics on ntfy.sh are public, so pick a name
+                  that is hard to guess. The token is only needed for protected topics or a server that requires login.
+                </Hint>
+              </Wide>
+            </>
+          )}
+
+          {/* ── Gotify ── */}
+          {type === 'gotify' && (
+            <>
+              <FormInput
+                label="Server URL"
+                required
+                type="url"
+                value={gotifyServer}
+                onChange={e => setGotifyServer(e.target.value)}
+                placeholder="https://gotify.example.com"
+                extraClassName="font-mono"
+              />
+              <FormInput
+                label="Application token"
+                required
+                value={gotifyToken}
+                onChange={e => setGotifyToken(e.target.value)}
+                placeholder="A1b2C3d4…"
+                extraClassName="font-mono"
+              />
+              <Wide>
+                <Hint>In Gotify: Apps → Create Application, then copy its token. Critical alerts arrive at a priority that pops up on your phone.</Hint>
+              </Wide>
+            </>
+          )}
+
+          {/* ── Slack ── */}
+          {type === 'slack' && (
+            <Wide>
+              <FormInput
+                label="Slack Webhook URL"
+                required
+                type="url"
+                value={slackUrl}
+                onChange={e => setSlackUrl(e.target.value)}
+                placeholder="https://hooks.slack.com/services/…"
+                extraClassName="font-mono"
+              />
+            </Wide>
+          )}
+
+          {/* ── Webhook ── */}
           {type === 'webhook' && (
             <>
-              <div className="sm:col-span-2">
+              <Wide>
                 <FormInput
                   label="URL"
                   required
@@ -125,7 +253,8 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                   placeholder="https://example.com/webhook"
                   extraClassName="font-mono"
                 />
-              </div>
+                <Hint>Receives each alert as JSON, for Home Assistant, n8n or your own scripts.</Hint>
+              </Wide>
 
               <FormSelect
                 label="Authentication"
@@ -139,19 +268,8 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
 
               {authType === 'basic' && (
                 <>
-                  <FormInput
-                    label="Username"
-                    required
-                    value={username}
-                    onChange={e => setUsername(e.target.value)}
-                  />
-                  <FormInput
-                    label="Password"
-                    required
-                    type="password"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                  />
+                  <FormInput label="Username" required value={username} onChange={e => setUsername(e.target.value)} />
+                  <FormInput label="Password" required type="password" value={password} onChange={e => setPassword(e.target.value)} />
                 </>
               )}
 
@@ -166,21 +284,6 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                 />
               )}
             </>
-          )}
-
-          {/* ── Slack fields ── */}
-          {type === 'slack' && (
-            <div className="sm:col-span-2">
-              <FormInput
-                label="Slack Webhook URL"
-                required
-                type="url"
-                value={slackUrl}
-                onChange={e => setSlackUrl(e.target.value)}
-                placeholder="https://hooks.slack.com/services/…"
-                extraClassName="font-mono"
-              />
-            </div>
           )}
         </div>
 
@@ -201,4 +304,12 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
       </form>
     </div>
   );
+}
+
+function Wide({ children }: { children: ReactNode }) {
+  return <div className="sm:col-span-2 space-y-1.5">{children}</div>;
+}
+
+function Hint({ children }: { children: ReactNode }) {
+  return <p className="text-xs text-gray-500">{children}</p>;
 }

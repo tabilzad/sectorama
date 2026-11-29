@@ -1,97 +1,33 @@
 import type { Alert, BenchmarkCompletePayload, SlackChannelConfig } from '@sectorama/shared';
 import type { INotificationChannel } from '../types.js';
+import { postJson, presentAlert, presentBenchmark, type Presented } from '../alertPresentation.js';
 
+/** Posts to a Slack incoming webhook as Block Kit blocks. */
 export class SlackChannel implements INotificationChannel {
   constructor(private readonly cfg: SlackChannelConfig) {}
 
-  async send(alert: Alert): Promise<void> {
-    const emoji =
-      alert.type === 'temperature'          ? '🌡️' :
-      alert.type === 'temperature_recovery' ? '✅' : '⚠️';
-    const label =
-      alert.type === 'temperature'          ? 'Temperature Alert'     :
-      alert.type === 'temperature_recovery' ? 'Temperature Recovered' : 'SMART Health Error';
-
-    const payload = {
-      blocks: [
-        {
-          type: 'header',
-          text: { type: 'plain_text', text: `${emoji} ${label}`, emoji: true },
-        },
-        {
-          type: 'section',
-          fields: [
-            { type: 'mrkdwn', text: `*Drive:*\n${alert.driveModel}` },
-            { type: 'mrkdwn', text: `*Serial:*\n${alert.driveSerial}` },
-            { type: 'mrkdwn', text: `*Message:*\n${alert.message}` },
-            ...(alert.value !== undefined
-              ? [{ type: 'mrkdwn', text: `*Value:*\n${alert.value}${alert.threshold !== undefined ? ` (threshold: ${alert.threshold})` : ''}` }]
-              : []),
-          ],
-        },
-        {
-          type: 'context',
-          elements: [{ type: 'mrkdwn', text: `Timestamp: ${alert.timestamp}` }],
-        },
-      ],
-    };
-
-    const res = await fetch(this.cfg.webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-
-    if (!res.ok) {
-      throw new Error(`Slack webhook POST failed: ${res.status} ${res.statusText}`);
-    }
+  send(alert: Alert): Promise<void> {
+    return this.post(presentAlert(alert), `Timestamp: ${alert.timestamp}`);
   }
 
-  async sendBenchmarkReport(payload: BenchmarkCompletePayload): Promise<void> {
-    const succeeded = payload.run.status === 'completed';
-    const emoji = succeeded ? '✅' : '❌';
-    const title = succeeded ? 'Benchmark Complete' : 'Benchmark Failed';
+  sendBenchmarkReport(payload: BenchmarkCompletePayload): Promise<void> {
+    return this.post(presentBenchmark(payload), `Timestamp: ${payload.timestamp}`);
+  }
 
-    const durationStr = `${payload.run.durationSeconds}s`;
-
-    const slackPayload = {
+  private post(p: Presented, context: string): Promise<void> {
+    return postJson(this.cfg.webhookUrl, {
+      // Shown in the phone notification and wherever blocks cannot be rendered.
+      text: `${p.emoji} ${p.title}: ${p.summary}`,
       blocks: [
+        { type: 'header', text: { type: 'plain_text', text: `${p.emoji} ${p.title}`, emoji: true } },
+        { type: 'section', text: { type: 'mrkdwn', text: p.summary } },
         {
-          type: 'header',
-          text: { type: 'plain_text', text: `${emoji} ${title}`, emoji: true },
+          type:   'section',
+          // Slack allows at most ten fields per section.
+          fields: p.details.slice(0, 10).map(d => ({ type: 'mrkdwn', text: `*${d.label}:*\n${d.value}` })),
         },
-        {
-          type: 'section',
-          fields: [
-            { type: 'mrkdwn', text: `*Drive:*\n${payload.drive.vendor} ${payload.drive.model}` },
-            { type: 'mrkdwn', text: `*Run #:*\n${payload.run.id}` },
-            { type: 'mrkdwn', text: `*Duration:*\n${durationStr}` },
-            { type: 'mrkdwn', text: `*Points:*\n${payload.run.numPoints}` },
-          ],
-        },
-        {
-          type: 'context',
-          elements: [
-            {
-              type: 'mrkdwn',
-              text: [
-                payload.scheduleLabel ? `Schedule: ${payload.scheduleLabel}` : null,
-                `Timestamp: ${payload.timestamp}`,
-              ].filter(Boolean).join(' · '),
-            },
-          ],
-        },
+        { type: 'context', elements: [{ type: 'mrkdwn', text: context }] },
       ],
-    };
-
-    const res = await fetch(this.cfg.webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(slackPayload),
-    });
-
-    if (!res.ok) {
-      throw new Error(`Slack webhook POST failed: ${res.status} ${res.statusText}`);
-    }
+    }, 'Slack webhook');
   }
 }
