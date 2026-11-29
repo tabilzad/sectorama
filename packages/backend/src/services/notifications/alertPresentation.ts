@@ -29,6 +29,8 @@ const ALERT_STYLE: Record<AlertEventType, Pick<Presented, 'title' | 'emoji' | 's
   temperature_recovery: { title: 'Temperature back to normal', emoji: '✅', severity: 'ok'       },
   drive_missing:        { title: 'Drive missing',              emoji: '❌', severity: 'critical' },
   drive_returned:       { title: 'Drive is back',              emoji: '✅', severity: 'ok'       },
+  benchmark_regression: { title: 'Drive slower than usual',    emoji: '🐢', severity: 'warning'  },
+  benchmark_recovered:  { title: 'Drive speed back to normal', emoji: '✅', severity: 'ok'       },
   benchmark_complete:   { title: 'Benchmark report',           emoji: 'ℹ️', severity: 'info'     },
 };
 

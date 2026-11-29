@@ -8,6 +8,7 @@ export const API = {
     smartHistoryFirst: (id: number) => `/disks/${id}/smart/history/first`,
     benchmarks:        (id: number) => `/disks/${id}/benchmarks`,
     benchmarkSeries:   (id: number) => `/disks/${id}/benchmarks/series`,
+    benchmarkTrend:    (id: number) => `/disks/${id}/benchmarks/trend`,
     benchmark:         (id: number) => `/disks/${id}/benchmark`,
     benchmarkRun:      (id: number, runId: number) => `/disks/${id}/benchmarks/${runId}`,
     displayPrefs:        (id: number) => `/disks/${id}/display-prefs`,

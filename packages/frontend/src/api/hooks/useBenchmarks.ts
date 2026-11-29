@@ -1,8 +1,18 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../client';
 import { API } from '../endpoints';
-import type { BenchmarkRun, BenchmarkRunDetail, BenchmarkSeries } from '@sectorama/shared';
+import type { BenchmarkRun, BenchmarkRunDetail, BenchmarkSeries, SpeedTrend } from '@sectorama/shared';
 import type { BenchmarkProgressState } from './useLiveFeed';
+
+/** How the drive's read speed compares with its own usual speed. */
+export function useSpeedTrend(driveId: number | null) {
+  return useQuery<SpeedTrend>({
+    queryKey:  ['benchmark-trend', driveId],
+    queryFn:   () => api.get<SpeedTrend>(API.disks.benchmarkTrend(driveId!)).then(r => r.data),
+    enabled:   driveId !== null,
+    staleTime: 60_000,
+  });
+}
 
 /** All completed benchmark series for a drive — feeds the speed-curve overlay chart. */
 export function useDriveBenchmarkSeries(driveId: number | null) {
@@ -85,6 +95,7 @@ export function useDeleteBenchmarkRun(driveId: number | null) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['drive-benchmarks', driveId] });
       void queryClient.invalidateQueries({ queryKey: ['drive-benchmark-series', driveId] });
+      void queryClient.invalidateQueries({ queryKey: ['benchmark-trend', driveId] });
     },
   });
 }
@@ -96,6 +107,7 @@ export function usePurgeBenchmarks(driveId: number | null) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['drive-benchmarks', driveId] });
       void queryClient.invalidateQueries({ queryKey: ['drive-benchmark-series', driveId] });
+      void queryClient.invalidateQueries({ queryKey: ['benchmark-trend', driveId] });
     },
   });
 }

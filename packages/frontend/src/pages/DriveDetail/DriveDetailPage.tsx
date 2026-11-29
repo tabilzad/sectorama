@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useDrive } from '@/api/hooks/useDisks.ts';
 import { useSmartData } from '@/api/hooks/useSmart.ts';
-import { useDriveBenchmarks, useDriveBenchmarkSeries, useBenchmarkRun, useRunBenchmark, useBenchmarkProgress, useDeleteBenchmarkRun, usePurgeBenchmarks } from '../../api/hooks/useBenchmarks';
+import { useDriveBenchmarks, useDriveBenchmarkSeries, useBenchmarkRun, useRunBenchmark, useBenchmarkProgress, useDeleteBenchmarkRun, usePurgeBenchmarks, useSpeedTrend } from '../../api/hooks/useBenchmarks';
+import { SpeedTrendBadge, SpeedTrendNote } from '../../components/ui/SpeedTrend';
 import HealthBadge from '../../components/ui/HealthBadge';
 import SpeedCurveChart from '../../components/charts/SpeedCurveChart';
 import ProfileResultsPanel from '../../components/charts/ProfileResultsPanel';
@@ -151,6 +152,7 @@ export default function DriveDetailPage() {
   const activeRun   = runs?.find(r => r.status === 'running' || r.status === 'pending');
   const activeRunId = selectedRunId ?? activeRun?.runId ?? null;
   const { data: allSeries } = useDriveBenchmarkSeries(driveId);
+  const { data: speedTrend } = useSpeedTrend(driveId);
   const { data: runDetail } = useBenchmarkRun(driveId, activeRunId);
   const runBenchmark    = useRunBenchmark(driveId);
   const deleteRun       = useDeleteBenchmarkRun(driveId);
@@ -223,7 +225,7 @@ export default function DriveDetailPage() {
   function handlePurgeAll() {
     const count = runs?.length ?? 0;
     setConfirmDialog({
-      message: `Permanently delete all ${count} benchmark run${count !== 1 ? 's' : ''} and their InfluxDB data for this drive? This cannot be undone.`,
+      message: `Permanently delete all ${count} benchmark run${count !== 1 ? 's' : ''} and their results for this drive? This cannot be undone.`,
       onConfirm: async () => {
         await purgeAll.mutateAsync(undefined);
         setSelectedRunId(null);
@@ -264,6 +266,7 @@ export default function DriveDetailPage() {
             <div className="flex items-center gap-3 mb-2">
               <h1 className="text-2xl font-bold text-white">{drive.vendor} {drive.model}</h1>
               <HealthBadge health={health} />
+              <SpeedTrendBadge trend={speedTrend} onClick={() => setActiveTab('benchmarks')} />
             </div>
             <dl className="grid grid-cols-2 sm:grid-cols-3 gap-x-8 gap-y-1 text-sm mt-3">
               {[
@@ -457,6 +460,10 @@ export default function DriveDetailPage() {
                 {runBenchmark.isPending || activeRun ? 'Running…' : 'Run Benchmark'}
               </button>
             </div>
+          </div>
+
+          <div className="mb-4">
+            <SpeedTrendNote trend={speedTrend} />
           </div>
 
           {/* Progress bar for active run */}
