@@ -96,3 +96,25 @@ describe('GET /api/v1/disks/:driveId/smart/history', () => {
     assert.deepEqual(await history('?attr=Never_Reported'), []);
   });
 });
+
+describe('GET /api/v1/disks/:driveId/smart/history/first', () => {
+  const first = async (query: string) => {
+    const res = await app.inject({ method: 'GET', url: `/api/v1/disks/${driveId}/smart/history/first${query}` });
+    assert.equal(res.statusCode, 200, res.body);
+    return JSON.parse(res.body) as { firstReadingAt: string | null };
+  };
+
+  it('says when the drive\'s history of an attribute begins, from SQLite while InfluxDB is unreachable', async () => {
+    const { firstReadingAt } = await first('?attr=Wear_Leveling_Count');
+    assert.ok(firstReadingAt !== null && !Number.isNaN(Date.parse(firstReadingAt)));
+  });
+
+  it('answers null for an attribute the drive never reported', async () => {
+    assert.deepEqual(await first('?attr=Never_Reported'), { firstReadingAt: null });
+  });
+
+  it('answers 404 for an unknown drive', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/v1/disks/999999/smart/history/first' });
+    assert.equal(res.statusCode, 404);
+  });
+});

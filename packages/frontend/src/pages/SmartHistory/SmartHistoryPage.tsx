@@ -4,12 +4,16 @@ import { useDisks } from '@/api/hooks/useDisks.ts';
 import { useSmartHistory } from '@/api/hooks/useSmart.ts';
 import { useAlertThresholds } from '@/api/hooks/useNotifications.ts';
 import { useRuntimeSettings } from '@/api/hooks/useSettings';
-import SmartAttributeChart, { type TempZoneConfig } from '../../components/charts/SmartAttributeChart';
+import type { TempZoneConfig } from '../../components/charts/SmartAttributeChart';
+import HistoryChartBody from './HistoryChartBody';
 import { FullPageSpinner } from '../../components/ui/LoadingSpinner';
 import { FormSelect } from '../../components/ui/FormSelect';
 import { RUNTIME_SETTINGS_DEFAULTS, type DriveSummary, type DriveAlertThreshold, type TemperatureDefaults } from '@sectorama/shared';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
+
+/** Everything InfluxDB still holds; the server sizes the chart to the data that exists. */
+const ALL_RANGE = '-10y';
 
 const TIME_RANGES = [
   { label: '24 hours', from: '-24h' },
@@ -18,8 +22,7 @@ const TIME_RANGES = [
   { label: '90 days',  from: '-90d' },
   // 30 days and longer are read from InfluxDB, averaged into ~500 points with peaks kept.
   { label: '1 year',   from: '-1y' },
-  // Everything InfluxDB still holds; the server sizes the chart to the data that exists.
-  { label: 'All',      from: '-10y' },
+  { label: 'All',      from: ALL_RANGE },
 ];
 
 interface AttrOption { label: string; value: string; }
@@ -66,6 +69,17 @@ function formatAttrLabel(attr: string): string {
   return attr.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
 
+/** An attribute's name as the Attribute menu shows it, for sentences such as "No Temperature readings". */
+function attrLabel(attr: string): string {
+  return [...ATA_ATTRS, ...NVME_ATTRS].find(a => a.value === attr)?.label ?? formatAttrLabel(attr);
+}
+
+/** The range as its button reads ("24 hours"), or null for All, which has no "last …" to speak of. */
+function rangeLabel(from: string): string | null {
+  if (from === ALL_RANGE) return null;
+  return TIME_RANGES.find(r => r.from === from)?.label ?? null;
+}
+
 /** The drive's own zones where set, otherwise the global temperature defaults from Settings. */
 function resolveZoneConfig(
   driveId: number,
@@ -88,11 +102,11 @@ interface DriveHistoryPanelProps {
   attr:       string;
   timeRange:  string;
   zoneConfig: TempZoneConfig | undefined;
+  onShowAll:  () => void;
 }
 
-function DriveHistoryPanel({ drive, attr, timeRange, zoneConfig }: DriveHistoryPanelProps) {
-  const { data: history, isLoading } = useSmartHistory(drive.driveId, attr, timeRange, 'now()');
-  const points = Array.isArray(history) ? history : [];
+function DriveHistoryPanel({ drive, attr, timeRange, zoneConfig, onShowAll }: DriveHistoryPanelProps) {
+  const history = useSmartHistory(drive.driveId, attr, timeRange, 'now()');
 
   return (
     <div className="card">
@@ -114,19 +128,22 @@ function DriveHistoryPanel({ drive, attr, timeRange, zoneConfig }: DriveHistoryP
         </div>
       </div>
 
-      {isLoading ? (
-        <div
-          className="rounded animate-pulse"
-          style={{ height: 200, background: 'rgba(255,255,255,0.03)' }}
-        />
-      ) : (
-        <SmartAttributeChart
-          points={points}
-          attrName={attr}
-          height={200}
-          zoneConfig={zoneConfig}
-        />
-      )}
+      <HistoryChartBody
+        driveId={drive.driveId}
+        attr={attr}
+        attrLabel={attrLabel(attr)}
+        rangeLabel={rangeLabel(timeRange)}
+        history={history}
+        height={200}
+        zoneConfig={zoneConfig}
+        onShowAll={onShowAll}
+        loading={
+          <div
+            className="rounded animate-pulse"
+            style={{ height: 200, background: 'rgba(255,255,255,0.03)' }}
+          />
+        }
+      />
     </div>
   );
 }
@@ -139,9 +156,10 @@ interface AllDrivesViewProps {
   timeRange:  string;
   thresholds: DriveAlertThreshold[] | undefined;
   defaults:   TemperatureDefaults;
+  onShowAll:  () => void;
 }
 
-function AllDrivesView({ disks, attr, timeRange, thresholds, defaults }: AllDrivesViewProps) {
+function AllDrivesView({ disks, attr, timeRange, thresholds, defaults, onShowAll }: AllDrivesViewProps) {
   if (!disks.length) {
     return (
       <p className="text-gray-500 text-center py-16">No drives registered yet.</p>
@@ -160,6 +178,7 @@ function AllDrivesView({ disks, attr, timeRange, thresholds, defaults }: AllDriv
           attr={attr}
           timeRange={timeRange}
           zoneConfig={resolveZoneConfig(drive.driveId, thresholds, defaults)}
+          onShowAll={onShowAll}
         />
       ))}
     </div>
@@ -186,14 +205,13 @@ export default function SmartHistoryPage() {
 
   // Single-drive history — only fetches when a specific drive is selected
   const singleDriveId = typeof selectedDriveId === 'number' ? selectedDriveId : null;
-  const { data: history, isLoading: histLoading } = useSmartHistory(
+  const history = useSmartHistory(
     singleDriveId,
     selectedAttr,
     timeRange,
     'now()',
   );
 
-  const historyPoints = Array.isArray(history) ? history : [];
   const zoneConfig    = singleDriveId !== null
     ? resolveZoneConfig(singleDriveId, thresholds, tempDefaults)
     : undefined;
@@ -296,17 +314,19 @@ export default function SmartHistoryPage() {
           timeRange={timeRange}
           thresholds={thresholds}
           defaults={tempDefaults}
+          onShowAll={() => setTimeRange(ALL_RANGE)}
         />
-      ) : histLoading ? (
-        <div className="card">
-          <FullPageSpinner />
-        </div>
       ) : (
         <div className="card">
-          <SmartAttributeChart
-            points={historyPoints}
-            attrName={selectedAttr}
+          <HistoryChartBody
+            driveId={selectedDriveId}
+            attr={selectedAttr}
+            attrLabel={attrLabel(selectedAttr)}
+            rangeLabel={rangeLabel(timeRange)}
+            history={history}
             zoneConfig={zoneConfig}
+            onShowAll={() => setTimeRange(ALL_RANGE)}
+            loading={<FullPageSpinner />}
           />
         </div>
       )}

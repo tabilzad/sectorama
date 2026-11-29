@@ -4,7 +4,7 @@ import { getDb } from '../../db';
 import { drives, benchmarkRuns, driveDisplayPrefs, settings } from '../../db/schema.js';
 import { scanDisks, registerDrives, getDriveSummaries } from '../../services/diskDiscovery.js';
 import { getSmartReadingFromCache } from '../../services/smartService.js';
-import { readSmartHistory } from '../../services/smartHistoryReader.js';
+import { firstSmartReading, readSmartHistory } from '../../services/smartHistoryReader.js';
 import { InvalidTimeBoundError } from '../../utils/timeBound.js';
 import {
   createRun, executeBenchmark, getRunDetail, getDriveSeries, deleteRun, purgeAllRuns, BenchmarkBusyError,
@@ -195,6 +195,25 @@ export async function driveRoutes(app: FastifyInstance): Promise<void> {
         if (err instanceof InvalidTimeBoundError) return reply.status(400).send({ error: err.message });
         throw err;
       }
+    },
+  );
+
+  // GET /api/v1/disks/:driveId/smart/history/first — when the drive's history of an attribute begins
+  app.get<{ Params: DriveIdParams; Querystring: { attr?: string } }>(
+    '/api/v1/disks/:driveId/smart/history/first',
+    {
+      schema: {
+        params:      driveIdParams,
+        querystring: { type: 'object', properties: { attr: attrName } },
+      },
+    },
+    async (req, reply) => {
+      const db       = getDb();
+      const driveRow = await db.query.drives.findFirst({ where: eq(drives.driveId, req.params.driveId) });
+      if (!driveRow) return reply.status(404).send({ error: 'Drive not found' });
+
+      const first = await firstSmartReading(driveRow, req.query.attr ?? null);
+      return reply.send({ firstReadingAt: first === null ? null : new Date(first).toISOString() });
     },
   );
 

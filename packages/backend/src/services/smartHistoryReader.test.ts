@@ -7,7 +7,7 @@ import { scanDisks, registerDrives } from './diskDiscovery.js';
 import { recordSmartReading, type SmartHistoryPoint } from './smartHistory.js';
 import type { InfluxSmartHistory } from './smartHistoryInflux.js';
 import {
-  readSmartHistory, summarise, windowFor, POINT_BUDGET, type DriveRef, type ReadDeps,
+  firstSmartReading, readSmartHistory, summarise, windowFor, POINT_BUDGET, type DriveRef, type ReadDeps,
 } from './smartHistoryReader.js';
 
 const MIN = 60_000;
@@ -168,6 +168,39 @@ describe('long ranges', () => {
     const points = await readSmartHistory(drive, 'temperature', '-90d', 'now()', deps(influx));
     assert.equal(points.length, 48);
     assert.deepEqual(calls.map(c => c.method), ['earliest']);
+  });
+});
+
+// ─── Where history begins ─────────────────────────────────────────────────────
+
+describe('firstSmartReading', () => {
+  it('is null when neither store has a reading', async () => {
+    const { influx } = fakeInflux();
+    assert.equal(await firstSmartReading(drive, 'temperature', deps(influx)), null);
+  });
+
+  it('takes the older of the SQLite and InfluxDB starts', async () => {
+    recordSmartReading(drive.driveId, reading(NOW - 2 * DAY, 35));
+    const { influx: older } = fakeInflux([point(NOW - 90 * DAY, 30)]);
+    assert.equal(await firstSmartReading(drive, 'temperature', deps(older)), NOW - 90 * DAY);
+
+    const { influx: none } = fakeInflux();
+    assert.equal(await firstSmartReading(drive, 'temperature', deps(none)), NOW - 2 * DAY);
+  });
+
+  it('answers from SQLite alone while InfluxDB is down', async () => {
+    recordSmartReading(drive.driveId, reading(NOW - DAY, 35));
+    const { influx } = fakeInflux([], { fail: true });
+    assert.equal(await firstSmartReading(drive, 'temperature', deps(influx)), NOW - DAY);
+  });
+
+  it('ignores polls that did not report the attribute', async () => {
+    const wear = (raw: number) => ({ attrId: 177, name: 'Wear_Leveling_Count', value: 99, worst: 99, threshold: 0, rawValue: raw, failing: false });
+    recordSmartReading(drive.driveId, reading(NOW - 5 * DAY, 35));                                        // no attributes yet
+    recordSmartReading(drive.driveId, { ...reading(NOW - 3 * DAY, 35), attributes: [wear(1)] });
+    const { influx } = fakeInflux();
+    assert.equal(await firstSmartReading(drive, 'Wear_Leveling_Count', deps(influx)), NOW - 3 * DAY);
+    assert.equal(await firstSmartReading(drive, 'Media_Wearout_Indicator', deps(influx)), null);
   });
 });
 
