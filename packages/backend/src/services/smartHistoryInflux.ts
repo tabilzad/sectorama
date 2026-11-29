@@ -116,7 +116,7 @@ export const influxSmartHistory: InfluxSmartHistory = {
         value:     round2(m.value!),
         // Raw values are mostly counters, so the window's highest is the one that matters.
         rawValue:  p?.rawValue ?? m.rawValue ?? 0,
-        peak:      p?.value ?? m.value!,
+        peak:      round2(p?.value ?? m.value!),
       };
     });
   },

@@ -96,6 +96,11 @@ function formatWindow(ms: number): string {
   return `${Math.round(min / 1440)} d`;
 }
 
+/** At most two decimals: averages and float readings would otherwise print as 39.826284287046256. */
+function formatValue(v: number): string {
+  return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
+}
+
 function formatDate(ts: string): string {
   const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -135,7 +140,7 @@ function ChartTooltip({ active, payload, label, isTemp, zones, summarised }: Cha
                 className="font-mono text-base font-semibold"
                 style={{ color: zone?.fill ?? '#e2e8f0' }}
               >
-                {p.value}°C
+                {formatValue(p.value)}°C
               </span>
               {zone && (
                 <span
@@ -153,7 +158,7 @@ function ChartTooltip({ active, payload, label, isTemp, zones, summarised }: Cha
           <div key={p.dataKey} className="flex items-center gap-1.5 text-xs mb-0.5">
             <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: p.color, flexShrink: 0 }} />
             <span className="text-gray-400">{p.name}:</span>
-            <span className="text-gray-200 font-mono ml-auto pl-2">{p.value}</span>
+            <span className="text-gray-200 font-mono ml-auto pl-2">{formatValue(p.value)}</span>
           </div>
         );
       })}

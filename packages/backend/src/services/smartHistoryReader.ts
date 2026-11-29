@@ -145,7 +145,7 @@ export function summarise(points: SmartHistoryPoint[], start: number, stop: numb
       name:      w.name,
       value:     Math.round((w.sum / w.n) * 100) / 100,
       rawValue:  w.raw,
-      peak:      w.peak,
+      peak:      Math.round(w.peak * 100) / 100,
     }));
 }
 
