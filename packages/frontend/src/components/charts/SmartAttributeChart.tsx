@@ -194,7 +194,8 @@ export default function SmartAttributeChart({ points, attrName, height = 300, zo
     const vals  = points.map(p => (showPeak ? p.peak ?? p.value : p.value));
     const dMin  = Math.min(...vals);
     const dMax  = Math.max(...vals);
-    yDomain = [Math.min(dMin - 3, cfg.normal - 5), Math.max(dMax + 5, cfg.warm + 10)];
+    // Whole degrees, so averages and peaks with decimals never put a 60.2° label on the axis.
+    yDomain = [Math.floor(Math.min(dMin - 3, cfg.normal - 5)), Math.ceil(Math.max(dMax + 5, cfg.warm + 10))];
   }
 
   const dotCfg    = getDotConfig(count, VALUE_COLOR);
