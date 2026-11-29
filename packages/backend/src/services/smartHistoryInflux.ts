@@ -74,7 +74,9 @@ async function collect(query: ParameterizedQuery, isReading: boolean): Promise<R
   });
   return [...rows.values()]
     .filter(r => r.value !== undefined)
-    .sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : a.attrId - b.attrId));
+    // By instant, not by text: InfluxDB drops trailing zeros from fractional
+    // seconds (.030Z comes back as .03Z), which sorts after .035Z as text.
+    .sort((a, b) => Date.parse(a.time) - Date.parse(b.time) || a.attrId - b.attrId);
 }
 
 export const influxSmartHistory: InfluxSmartHistory = {
