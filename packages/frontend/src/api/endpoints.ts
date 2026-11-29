@@ -5,6 +5,7 @@ export const API = {
     detail:            (id: number) => `/disks/${id}`,
     smart:             (id: number) => `/disks/${id}/smart`,
     smartHistory:      (id: number) => `/disks/${id}/smart/history`,
+    smartHistoryFirst: (id: number) => `/disks/${id}/smart/history/first`,
     benchmarks:        (id: number) => `/disks/${id}/benchmarks`,
     benchmarkSeries:   (id: number) => `/disks/${id}/benchmarks/series`,
     benchmark:         (id: number) => `/disks/${id}/benchmark`,

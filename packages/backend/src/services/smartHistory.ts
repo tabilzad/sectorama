@@ -112,6 +112,10 @@ function prepare(db: Database.Database) {
     earliestReading:  db.prepare<[number], { ts: number }>(
       'SELECT ts FROM smart_reading_history WHERE drive_id = ? ORDER BY ts LIMIT 1',
     ),
+    // Oldest row of one attribute series that holds a value (not an end marker).
+    earliestAttr:     db.prepare<[number, number], { ts: number }>(
+      'SELECT ts FROM smart_attr_history WHERE drive_id = ? AND attr_key = ? AND value IS NOT NULL ORDER BY ts LIMIT 1',
+    ),
   };
 }
 
@@ -237,6 +241,29 @@ export function getSmartHistory(
 /** Time of the oldest SMART reading stored for a drive (Unix ms), or null when there is none. */
 export function earliestSmartReading(driveId: number): number | null {
   return statements().earliestReading.get(driveId)?.ts ?? null;
+}
+
+/**
+ * Time of the oldest stored value of one attribute for a drive (Unix ms), or
+ * null when SQLite holds none, e.g. the drive does not report it.
+ */
+export function earliestSmartValue(driveId: number, attrName: string): number | null {
+  const s      = statements();
+  const column = READING_COLUMNS.get(attrName);
+  if (column !== undefined) {
+    // The column name comes from the fixed map above, never from a request.
+    return s.db
+      .prepare<[number], { ts: number }>(
+        `SELECT ts FROM smart_reading_history WHERE drive_id = ? AND ${column} IS NOT NULL ORDER BY ts LIMIT 1`,
+      )
+      .get(driveId)?.ts ?? null;
+  }
+  let first: number | null = null;
+  for (const { attr_key: key } of s.keysByName.all(attrName)) {
+    const ts = s.earliestAttr.get(driveId, key)?.ts;
+    if (ts !== undefined && (first === null || ts < first)) first = ts;
+  }
+  return first;
 }
 
 /** getSmartHistory between two instants in Unix ms (start inclusive, stop exclusive). */

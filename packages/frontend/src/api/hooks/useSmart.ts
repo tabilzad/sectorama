@@ -15,17 +15,42 @@ export function useSmartData(driveId: number | null) {
   });
 }
 
+/** One point of a SMART history chart, as the history endpoint returns it. */
+export interface SmartHistoryPoint {
+  timestamp: string;
+  attrId:    number;
+  name:      string;
+  value:     number;
+  rawValue:  number;
+  /** Long ranges only: the highest value of the window this point summarises. */
+  peak?:     number;
+}
+
 export function useSmartHistory(
   driveId: number | null,
   attr: string | null,
   from = '-7d',
   to = 'now()',
 ) {
-  return useQuery({
+  return useQuery<SmartHistoryPoint[]>({
     queryKey:  ['smart-history', driveId, attr, from, to],
     queryFn:   () =>
       api.get(API.disks.smartHistory(driveId!), { params: { attr, from, to } }).then(r => r.data),
     enabled:   driveId !== null,
     staleTime: 60 * 1_000,
+  });
+}
+
+/**
+ * When a drive's history of an attribute begins, in either store; null when it
+ * has none. Only fetched when asked (`enabled`), to explain an empty chart.
+ */
+export function useSmartHistoryFirst(driveId: number, attr: string, enabled: boolean) {
+  return useQuery<{ firstReadingAt: string | null }>({
+    queryKey:  ['smart-history-first', driveId, attr],
+    queryFn:   () =>
+      api.get(API.disks.smartHistoryFirst(driveId), { params: { attr } }).then(r => r.data),
+    enabled,
+    staleTime: 5 * 60 * 1_000,
   });
 }

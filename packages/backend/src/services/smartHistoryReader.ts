@@ -1,5 +1,5 @@
 import { resolveTimeBound } from '../utils/timeBound.js';
-import { earliestSmartReading, getSmartHistoryBetween, type SmartHistoryPoint } from './smartHistory.js';
+import { earliestSmartReading, earliestSmartValue, getSmartHistoryBetween, type SmartHistoryPoint } from './smartHistory.js';
 import { influxSmartHistory, type InfluxSmartHistory } from './smartHistoryInflux.js';
 
 /**
@@ -95,6 +95,33 @@ async function readLong(drive: DriveRef, name: string, start: number, stop: numb
   } catch (err) {
     console.warn(`[smartHistory] InfluxDB unavailable, showing SQLite history only: ${errorText(err)}`);
     return summarise(getSmartHistoryBetween(drive.driveId, name, start, stop), start, stop);
+  }
+}
+
+/** How far back the oldest-reading lookup searches InfluxDB. */
+const FIRST_READING_LOOKBACK_MS = 3650 * DAY_MS;
+
+/**
+ * Time of the oldest reading of one attribute for a drive in either store
+ * (Unix ms), or null when neither has any. Lets an empty chart say whether the
+ * drive has no history at all or only none in the range shown. While InfluxDB
+ * is down, only SQLite is consulted.
+ */
+export async function firstSmartReading(
+  drive:    DriveRef,
+  attrName: string | null,
+  deps:     ReadDeps = defaultDeps,
+): Promise<number | null> {
+  const name  = attrName ?? 'temperature';
+  const local = earliestSmartValue(drive.driveId, name);
+  const now   = deps.now();
+  try {
+    const remote = await deps.influx.earliest(drive.serialNumber, name, now - FIRST_READING_LOOKBACK_MS, now);
+    if (remote === null) return local;
+    return local === null ? remote : Math.min(local, remote);
+  } catch (err) {
+    console.warn(`[smartHistory] InfluxDB unavailable, oldest reading taken from SQLite only: ${errorText(err)}`);
+    return local;
   }
 }
 
