@@ -3,6 +3,7 @@ import {
   RUNTIME_SETTINGS_DEFAULTS,
   SMART_POLL_INTERVAL_CHOICES,
   SMART_POLL_CONCURRENCY_MAX,
+  SMART_HISTORY_RETENTION_MAX_DAYS,
   type RuntimeSettings,
   type RuntimeSettingPath,
   type RuntimeSettingsResponse,
@@ -78,6 +79,7 @@ const KNOBS: Record<RuntimeSettingPath, Knob> = {
   'smartPolling.skipStandby':     { key: 'smart_poll_skip_standby',      parse: bool },
   'smartPolling.intervalMinutes': { key: 'smart_poll_interval_minutes',  env: 'SMART_POLL_INTERVAL_MINUTES',          parse: intIn(1, 1440) },
   'smartPolling.concurrency':     { key: 'smart_poll_concurrency',       env: 'SMART_POLL_CONCURRENCY',               parse: intIn(1, SMART_POLL_CONCURRENCY_MAX) },
+  'smartHistory.retentionDays':   { key: 'smart_history_retention_days', env: 'SMART_HISTORY_RETENTION_DAYS',         parse: intIn(0, SMART_HISTORY_RETENTION_MAX_DAYS) },
   'benchmark.defaultNumPoints':   { key: 'benchmark_default_num_points', env: 'BENCHMARK_NUM_POINTS',                 parse: intIn(1, 101) },
   'temperature.normalCelsius':    { key: 'temp_default_normal_celsius',                                                parse: intIn(0, 150) },
   'temperature.warmCelsius':      { key: 'temp_default_warm_celsius',                                                  parse: intIn(0, 150) },
@@ -136,6 +138,7 @@ function resolve(path: RuntimeSettingPath): { value: SettingValue; source: Sourc
 function emptySettings(): RuntimeSettings {
   return {
     smartPolling: { ...RUNTIME_DEFAULTS.smartPolling },
+    smartHistory: { ...RUNTIME_DEFAULTS.smartHistory },
     benchmark:    { ...RUNTIME_DEFAULTS.benchmark },
     temperature:  { ...RUNTIME_DEFAULTS.temperature },
   };

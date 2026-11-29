@@ -69,6 +69,16 @@ describe('runtime settings — update', () => {
     assert.deepEqual((await get()).settings, RUNTIME_DEFAULTS);
   });
 
+  it('round-trips the SMART history retention, with 0 meaning unlimited', async () => {
+    for (const days of [30, 0, 3650]) {
+      const res = await put({ smartHistory: { retentionDays: days } });
+      assert.equal(res.statusCode, 200);
+      assert.equal((JSON.parse(res.body) as RuntimeSettingsResponse).settings.smartHistory.retentionDays, days);
+    }
+    await put({ smartHistory: RUNTIME_DEFAULTS.smartHistory });
+    assert.deepEqual((await get()).settings, RUNTIME_DEFAULTS);
+  });
+
   it('rejects an interval that is not one of the offered choices', async () => {
     const res = await put({ smartPolling: { intervalMinutes: 7 } });
     assert.equal(res.statusCode, 400);
@@ -81,6 +91,9 @@ describe('runtime settings — update', () => {
       { smartPolling: { concurrency: 0 } },
       { smartPolling: { concurrency: 99 } },
       { smartPolling: { skipStandby: 'yes' } },
+      { smartHistory: { retentionDays: -1 } },
+      { smartHistory: { retentionDays: 3651 } },
+      { smartHistory: { retentionDays: 1.5 } },
       { benchmark: { defaultNumPoints: 0 } },
       { temperature: { alertCelsius: 200 } },
       {},
@@ -103,6 +116,7 @@ describe('runtime settings — pinned by the environment', () => {
   afterEach(() => {
     delete process.env['SMART_POLL_INTERVAL_MINUTES'];
     delete process.env['TEMPERATURE_ALERT_THRESHOLD_CELSIUS'];
+    delete process.env['SMART_HISTORY_RETENTION_DAYS'];
   });
 
   it('reports the environment value and names the variable', async () => {
@@ -124,6 +138,17 @@ describe('runtime settings — pinned by the environment', () => {
     assert.equal(same.statusCode, 200);
     assert.equal(JSON.parse(same.body).settings.smartPolling.concurrency, 2);
     await put({ smartPolling: { concurrency: 4 } });
+  });
+
+  it('pins the SMART history retention through SMART_HISTORY_RETENTION_DAYS', async () => {
+    process.env['SMART_HISTORY_RETENTION_DAYS'] = '365';
+    const body = await get();
+    assert.equal(body.settings.smartHistory.retentionDays, 365);
+    assert.deepEqual(body.managedByEnv, { 'smartHistory.retentionDays': 'SMART_HISTORY_RETENTION_DAYS' });
+
+    const change = await put({ smartHistory: { retentionDays: 30 } });
+    assert.equal(change.statusCode, 400);
+    assert.match(JSON.parse(change.body).error, /SMART_HISTORY_RETENTION_DAYS/);
   });
 
   it('treats a blank variable as unset and ignores an unparsable one', async () => {

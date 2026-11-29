@@ -7,6 +7,7 @@ import { getActiveBenchmark } from './benchmarkLock.js';
 import { notifyBenchmarkComplete } from './notifications/notificationService.js';
 import { checkDrivePresence } from './drivePresence.js';
 import { getRuntimeSettings, onRuntimeSettingsChanged } from './settingsService.js';
+import { pruneSmartHistory } from './smartHistory.js';
 
 // Map: scheduleId → ScheduledTask
 const activeTasks = new Map<number, ScheduledTask>();
@@ -148,4 +149,37 @@ export function initSmartPoller(): void {
       scheduleSmartPoller(next.smartPolling.intervalMinutes);
     }
   });
+}
+
+// ─── SMART history retention ──────────────────────────────────────────────────
+
+let historyRetentionTask: ScheduledTask | null = null;
+
+async function runSmartHistoryRetention(reason: string): Promise<void> {
+  try {
+    const days    = getRuntimeSettings().smartHistory.retentionDays;
+    const removed = await pruneSmartHistory(days);
+    if (removed.readings > 0 || removed.attributes > 0) {
+      console.log(
+        `[scheduler] SMART history clean-up (${reason}): removed ${removed.readings} reading(s) and ` +
+        `${removed.attributes} attribute row(s) older than ${days} day(s)`,
+      );
+    }
+  } catch (err) {
+    console.error('[scheduler] SMART history clean-up failed:', err);
+  }
+}
+
+/**
+ * Keep the SMART history within the configured retention: once a day, and once
+ * shortly after startup for hosts that are off at night. The setting is read
+ * at each run. A change is deliberately not applied on the spot: deleting is
+ * irreversible, and a mistyped value should be correctable before it costs
+ * any history.
+ */
+export function initSmartHistoryRetention(): void {
+  historyRetentionTask?.stop();
+  // 03:17:30 local time; an off-the-hour slot so it does not coincide with typical benchmark schedules.
+  historyRetentionTask = schedule('30 17 3 * * *', () => void runSmartHistoryRetention('daily'));
+  setTimeout(() => void runSmartHistoryRetention('startup'), 60_000).unref();
 }

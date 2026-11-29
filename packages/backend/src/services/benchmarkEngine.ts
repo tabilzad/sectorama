@@ -15,7 +15,7 @@ import {
 import { computeDiskRegion } from './diskRegion.js';
 import { acquireBenchmarkLock, releaseBenchmarkLock } from './benchmarkLock.js';
 import { getCommunitySharingEnabled, getRuntimeSettings } from './settingsService.js';
-import { getSmartCacheRow, getLatestSmartAttributes } from './smartService.js';
+import { getSmartCacheRow, getSmartReadingFromCache } from './smartService.js';
 import type { BenchmarkRunRow, DriveRow } from '../db/schema.js';
 import { gatherEnvironmentInfo } from './environmentInfo.js';
 import { buildCommunityReport } from './communityReport.js';
@@ -455,7 +455,7 @@ async function executeBenchmarkLocked(
       if (!getCommunitySharingEnabled()) return;
       const [smartCacheRow, smartAttrs, env] = await Promise.all([
         Promise.resolve(getSmartCacheRow(runRow.driveId)),
-        getLatestSmartAttributes(driveRow.serialNumber),
+        getSmartReadingFromCache(runRow.driveId).then(reading => reading?.attributes ?? []),
         gatherEnvironmentInfo(),
       ]);
       const report = buildCommunityReport(driveRow, smartCacheRow, smartAttrs, profileResults, curvePoints, env);

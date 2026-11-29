@@ -10,6 +10,7 @@ import { celsius, numPoints } from '../schemas.js';
 import {
   SMART_POLL_INTERVAL_CHOICES,
   SMART_POLL_CONCURRENCY_MAX,
+  SMART_HISTORY_RETENTION_MAX_DAYS,
   type RuntimeSettingsResponse,
   type RuntimeSettingsUpdate,
 } from '@sectorama/shared';
@@ -24,6 +25,12 @@ const runtimeSettingsUpdateSchema = {
         skipStandby:     { type: 'boolean' },
         intervalMinutes: { type: 'integer', enum: [...SMART_POLL_INTERVAL_CHOICES] },
         concurrency:     { type: 'integer', minimum: 1, maximum: SMART_POLL_CONCURRENCY_MAX },
+      },
+    },
+    smartHistory: {
+      type: 'object',
+      properties: {
+        retentionDays: { type: 'integer', minimum: 0, maximum: SMART_HISTORY_RETENTION_MAX_DAYS },
       },
     },
     benchmark: {
@@ -59,7 +66,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   );
 
   // ── Runtime settings ──────────────────────────────────────────────────────
-  // Polling, benchmark and temperature defaults. Values pinned by an
+  // Polling, history retention, benchmark and temperature defaults. Values pinned by an
   // environment variable are reported in `managedByEnv` and cannot be changed
   // here.
 

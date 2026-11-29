@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   SMART_POLL_INTERVAL_CHOICES,
   SMART_POLL_CONCURRENCY_MAX,
+  SMART_HISTORY_RETENTION_MAX_DAYS,
   type RuntimeSettingPath,
   type RuntimeSettingsUpdate,
 } from '@sectorama/shared';
@@ -280,6 +281,33 @@ export default function SettingsPage() {
               unit="drives"
               disabled={saving || !!lockedBy('smartPolling.concurrency')}
               onCommit={n => void save({ smartPolling: { concurrency: n } }, `Up to ${n} drive${n === 1 ? '' : 's'} polled at once.`)}
+            />
+          </SettingRow>
+        </Card>
+
+        {/* ── SMART history ───────────────────────────────────────────────── */}
+        <Card
+          title="SMART history"
+          description="How long the readings behind the history charts are kept."
+        >
+          <SettingRow
+            label="Keep history for"
+            hint={`Older readings are removed by a clean-up that runs once a day, so a change takes effect at the next run. 0 keeps everything. Default: ${defaults.smartHistory.retentionDays} days.`}
+            lockedBy={lockedBy('smartHistory.retentionDays')}
+          >
+            <NumberSetting
+              label="Days of SMART history to keep"
+              value={settings.smartHistory.retentionDays}
+              min={0}
+              max={SMART_HISTORY_RETENTION_MAX_DAYS}
+              unit="days"
+              disabled={saving || !!lockedBy('smartHistory.retentionDays')}
+              onCommit={n => void save(
+                { smartHistory: { retentionDays: n } },
+                n === 0
+                  ? 'SMART history is now kept indefinitely.'
+                  : `SMART history older than ${n} day${n === 1 ? '' : 's'} will be removed at the next daily clean-up.`,
+              )}
             />
           </SettingRow>
         </Card>
