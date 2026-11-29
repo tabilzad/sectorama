@@ -7,6 +7,7 @@ import { initScheduler, initSmartPoller, initSmartHistoryRetention } from './ser
 import { scanDisks } from './services/diskDiscovery.js';
 import { reconcileDrives } from './services/drivePresence.js';
 import { recoverOrphanedRuns } from './services/benchmarkEngine.js';
+import { importLegacyBenchmarkResults } from './services/benchmarkResults.js';
 import { refreshAllSmart, getAllCachedSmartEvents } from './services/smartService.js';
 import { startDeliveryWorker } from './services/notifications/notificationService.js';
 
@@ -50,6 +51,12 @@ async function main() {
   initSmartPoller();
   initSmartHistoryRetention();
   startDeliveryWorker();   // retries alert deliveries that failed, including ones left over by a previous run
+
+  // Copy results of benchmarks recorded before SQLite held them out of InfluxDB.
+  // Background and non-fatal: runs not imported yet are imported when first
+  // opened, and anything left is retried on the next start.
+  importLegacyBenchmarkResults()
+    .catch(err => console.warn('[sectorama] benchmark results import failed (non-fatal):', err));
 
   // ── Initial SMART cache warm-up (non-blocking, runs in background) ────────
   // After warm-up, seed the WS replay map so clients connecting before the first

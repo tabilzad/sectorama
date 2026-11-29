@@ -1,15 +1,15 @@
 import { eq, and, inArray } from 'drizzle-orm';
-import { Point, flux } from '@influxdata/influxdb-client';
+import { Point } from '@influxdata/influxdb-client';
 import { getDb } from '../db';
 import { drives, benchmarkRuns } from '../db/schema.js';
-import { getWriteApi, getQueryApi, deleteInfluxData } from '../db/influx.js';
+import { getWriteApi, deleteInfluxData } from '../db/influx.js';
+import { getRunResults, storeCurvePoints, storeProfileResults } from './benchmarkResults.js';
 import { broadcast } from '../ws/liveFeed.js';
 import { config } from '../config.js';
 import { runFioJob } from './fioRunner.js';
 import {
   BENCHMARK_PROFILES,
   getCurveParams,
-  PROFILE_ORDER,
   mockProfileResults,
 } from './benchmarkProfiles.js';
 import { computeDiskRegion } from './diskRegion.js';
@@ -25,7 +25,6 @@ import type {
   BenchmarkPoint,
   BenchmarkSeries,
   ProfileResult,
-  BenchmarkProfile,
 } from '@sectorama/shared';
 
 // Position-curve sample size and iodepth are now drive-type-aware.
@@ -120,7 +119,16 @@ function mockSpeedCurve(capacity: number, numPoints: number, driveType: string):
   });
 }
 
-// ─── InfluxDB helpers ─────────────────────────────────────────────────────────
+// ─── InfluxDB mirror ──────────────────────────────────────────────────────────
+// Results are stored in SQLite (benchmarkResults.ts). They are also copied to
+// InfluxDB for dashboards built on it, as before. The copy is best effort: an
+// InfluxDB outage never fails a benchmark or delays its completion.
+
+function mirrorToInflux(what: string, write: () => Promise<void>): void {
+  write().catch(err =>
+    console.warn(`[benchmarkEngine] could not copy ${what} to InfluxDB:`, err instanceof Error ? err.message : err),
+  );
+}
 
 /** Write position-curve points to the benchmark_points measurement. */
 async function writeCurvePoints(
@@ -173,58 +181,6 @@ async function writeProfileResults(
   await writeApi.flush();
 }
 
-/** Read profile results for a single run from InfluxDB. */
-async function fetchRunProfiles(
-  runId:          number | string,
-  rangeStartSecs: number,
-): Promise<ProfileResult[]> {
-  const queryApi = getQueryApi();
-
-  // The flux template tag renders every interpolated value as an escaped
-  // literal, so nothing from the caller can alter the query structure.
-  const query = flux`
-    from(bucket: ${config.influx.bucket})
-      |> range(start: ${rangeStartSecs})
-      |> filter(fn: (r) => r._measurement == "benchmark_profiles")
-      |> filter(fn: (r) => r.run_id == ${String(runId)})
-  `;
-
-  const byProfile = new Map<string, Partial<ProfileResult>>();
-
-  await queryApi.collectRows(query, (values, tableMeta) => {
-    const obj     = tableMeta.toObject(values) as Record<string, unknown>;
-    const profile = String(obj['profile'] ?? '');
-    const field   = String(obj['_field']  ?? '');
-    const val     = Number(obj['_value']  ?? 0);
-
-    if (!byProfile.has(profile)) {
-      byProfile.set(profile, { profile: profile as BenchmarkProfile });
-    }
-    const pr = byProfile.get(profile)!;
-
-    switch (field) {
-      case 'bw_bps':      pr.bwBps     = val; break;
-      case 'iops':        pr.iops      = val; break;
-      case 'lat_mean_ns': pr.latMeanNs = val; break;
-      case 'lat_p50_ns':  pr.latP50Ns  = val; break;
-      case 'lat_p95_ns':  pr.latP95Ns  = val; break;
-      case 'lat_p99_ns':  pr.latP99Ns  = val; break;
-      case 'lat_p999_ns': pr.latP999Ns = val; break;
-    }
-    return undefined;
-  });
-
-  // Return only fully-populated results, in catalogue order.
-  const ORDER: BenchmarkProfile[] = PROFILE_ORDER;
-  return Array.from(byProfile.values())
-    .filter((pr): pr is ProfileResult =>
-      pr.profile !== undefined &&
-      pr.bwBps   !== undefined &&
-      pr.iops    !== undefined,
-    )
-    .sort((a, b) => ORDER.indexOf(a.profile) - ORDER.indexOf(b.profile));
-}
-
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
@@ -265,6 +221,8 @@ export async function createRun(
     status:      'pending',
     triggerType,
     numPoints,
+    // Its results are written to the SQLite result tables, so it never needs importing.
+    resultsStored: true,
   });
   return Number(result.lastInsertRowid);
 }
@@ -276,7 +234,8 @@ export async function createRun(
  *
  * All profile jobs target a fixed middle-of-disk region (see diskRegion.ts) to
  * eliminate outer-track bias on HDDs and ensure cross-device comparability.
- * Progress is streamed via WebSocket; both phases write to InfluxDB on completion.
+ * Progress is streamed via WebSocket; each phase stores its results in SQLite
+ * as soon as it finishes, with a best-effort copy to InfluxDB.
  */
 export async function executeBenchmark(runId: number): Promise<void> {
   const db       = getDb();
@@ -383,7 +342,10 @@ async function executeBenchmarkLocked(
       }
     }
 
-    await writeCurvePoints(curvePoints, driveRow.serialNumber, runId, driveRow.type, startTs);
+    // Stored now, so the curve survives even if a profile job fails afterwards.
+    storeCurvePoints(runId, curvePoints);
+    mirrorToInflux(`curve of run ${runId}`, () =>
+      writeCurvePoints(curvePoints, driveRow.serialNumber, runId, driveRow.type, startTs));
 
     // ── Phase 2: fio profiles ────────────────────────────────────────────────
     const profileResults: ProfileResult[] = [];
@@ -440,7 +402,9 @@ async function executeBenchmarkLocked(
 
     // Use a separate timestamp base for profile points to avoid collision.
     const profileStartTs = startTs + curvePoints.length + 1000;
-    await writeProfileResults(profileResults, driveRow.serialNumber, runId, driveRow.type, profileStartTs);
+    storeProfileResults(runId, profileResults);
+    mirrorToInflux(`profile results of run ${runId}`, () =>
+      writeProfileResults(profileResults, driveRow.serialNumber, runId, driveRow.type, profileStartTs));
 
     // ── Mark completed ───────────────────────────────────────────────────────
     const completedAt = new Date().toISOString();
@@ -473,79 +437,23 @@ async function executeBenchmarkLocked(
 }
 
 /**
- * Fetch all benchmark series for a drive from InfluxDB.
- * Returns one BenchmarkSeries per completed run, sorted newest-first.
- * Each series includes position-curve points and fio profile results.
+ * All benchmark series for a drive: one per completed run, newest first, each
+ * with its position curve and fio profile results.
  */
 export async function getDriveSeries(driveId: number): Promise<BenchmarkSeries[]> {
   const db = getDb();
-
-  const driveRow = await db.query.drives.findFirst({ where: eq(drives.driveId, driveId) });
-  if (!driveRow) return [];
 
   const completedRuns = await db.select()
     .from(benchmarkRuns)
     .where(and(eq(benchmarkRuns.driveId, driveId), eq(benchmarkRuns.status, 'completed')));
 
-  if (completedRuns.length === 0) return [];
-
-  const runMeta = new Map(completedRuns.map(r => [String(r.runId), { startedAt: r.startedAt }]));
-
-  const earliestMs  = Math.min(...completedRuns.map(r => new Date(r.startedAt).getTime()));
-  const rangeStart  = Math.floor(earliestMs / 1000) - 60;
-
-  const queryApi = getQueryApi();
-
-  // Single query — no field filter — returns position (int) and speed_bps (float) rows.
-  // Join by (run_id, _time) to correctly pair each position with its speed.
-  const curveQuery = flux`
-    from(bucket: ${config.influx.bucket})
-      |> range(start: ${rangeStart})
-      |> filter(fn: (r) => r._measurement == "benchmark_points")
-      |> filter(fn: (r) => r.serial == ${driveRow.serialNumber})
-  `;
-
-  // byRun: run_id → (timestamp → { position?, speed? })
-  const byRun = new Map<string, Map<string, { position?: number; speed?: number }>>();
-
-  await queryApi.collectRows(curveQuery, (values, tableMeta) => {
-    const obj   = tableMeta.toObject(values) as Record<string, unknown>;
-    const runId = String(obj['run_id'] ?? '');
-    if (!runId || !runMeta.has(runId)) return undefined;
-
-    const ts    = String(obj['_time']  ?? '');
-    const field = String(obj['_field'] ?? '');
-    const val   = Number(obj['_value'] ?? 0);
-
-    if (!byRun.has(runId)) byRun.set(runId, new Map());
-    const timeMap = byRun.get(runId)!;
-    if (!timeMap.has(ts)) timeMap.set(ts, {});
-    if (field === 'position')  timeMap.get(ts)!.position = val;
-    if (field === 'speed_bps') timeMap.get(ts)!.speed    = val;
-    return undefined;
-  });
-
-  // Build one series per completed run. Curve points come from byRun (may be
-  // absent for older runs); profile results are always fetched independently so
-  // the history chart works even when curve data is missing for a run.
   const series: BenchmarkSeries[] = [];
   for (const run of completedRuns) {
-    const runIdStr = String(run.runId);
-    const timeMap  = byRun.get(runIdStr);
-
-    const points = timeMap
-      ? Array.from(timeMap.entries())
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-          .filter(([, v]) => v.speed !== undefined)
-          .map(([, v])    => ({ spot: v.position ?? 0, speed: v.speed! }))
-      : [];
-
-    const profileResults = await fetchRunProfiles(runIdStr, rangeStart);
-
+    const { points, profileResults } = await getRunResults(run);
     series.push({
       runId:     run.runId,
       startedAt: run.startedAt,
-      points,
+      points:    points.map(p => ({ spot: p.position, speed: p.speedBps })),
       profileResults,
     });
   }
@@ -557,55 +465,10 @@ export async function getDriveSeries(driveId: number): Promise<BenchmarkSeries[]
 /** Fetch benchmark run detail including position-curve points and fio profile results. */
 export async function getRunDetail(runId: number): Promise<BenchmarkRunDetail | null> {
   const db = getDb();
-  const runRow = await db.query.benchmarkRuns.findFirst({
-    where: eq(benchmarkRuns.runId, runId),
-    with:  { drive: true },
-  });
+  const runRow = await db.query.benchmarkRuns.findFirst({ where: eq(benchmarkRuns.runId, runId) });
   if (!runRow) return null;
 
-  const drive = (runRow as typeof runRow & { drive: { serialNumber: string; capacity: number } }).drive;
-  const points: BenchmarkPoint[] = [];
-  let profileResults: ProfileResult[] = [];
-
-  if (drive?.serialNumber) {
-    const queryApi = getQueryApi();
-    const startSecs = Math.floor(new Date(runRow.startedAt).getTime() / 1000) - 60;
-
-    // Position curve
-    const curveQuery = flux`
-      from(bucket: ${config.influx.bucket})
-        |> range(start: ${startSecs})
-        |> filter(fn: (r) => r._measurement == "benchmark_points")
-        |> filter(fn: (r) => r.run_id == ${String(runId)})
-    `;
-
-    const byTime = new Map<string, { position?: number; speed?: number }>();
-    await queryApi.collectRows(curveQuery, (values, tableMeta) => {
-      const obj   = tableMeta.toObject(values) as Record<string, unknown>;
-      const ts    = String(obj['_time']  ?? '');
-      const field = String(obj['_field'] ?? '');
-      const val   = Number(obj['_value'] ?? 0);
-      if (!byTime.has(ts)) byTime.set(ts, {});
-      if (field === 'position')  byTime.get(ts)!.position = val;
-      if (field === 'speed_bps') byTime.get(ts)!.speed    = val;
-      return undefined;
-    });
-
-    const sorted = Array.from(byTime.entries())
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-
-    console.log(`[getRunDetail] run=${runId} found ${sorted.length} curve time-slots in InfluxDB`);
-
-    for (const [, vals] of sorted) {
-      if (vals.speed !== undefined) {
-        points.push({ position: vals.position ?? 0, speedBps: vals.speed });
-      }
-    }
-
-    // Profile results
-    profileResults = await fetchRunProfiles(runId, startSecs);
-    console.log(`[getRunDetail] run=${runId} found ${profileResults.length} profile result(s)`);
-  }
+  const { points, profileResults } = await getRunResults(runRow);
 
   return {
     runId:          runRow.runId,
@@ -621,7 +484,21 @@ export async function getRunDetail(runId: number): Promise<BenchmarkRunDetail | 
   };
 }
 
-/** Delete a single benchmark run from both InfluxDB and SQLite. */
+/** Remove the InfluxDB copy of deleted results. Best effort, like the copy itself. */
+function deleteInfluxCopy(what: string, tags: Record<string, string>): void {
+  Promise.all([
+    deleteInfluxData('benchmark_points',   tags),
+    deleteInfluxData('benchmark_profiles', tags),
+  ]).catch(err =>
+    console.warn(`[benchmarkEngine] could not remove ${what} from InfluxDB:`, err instanceof Error ? err.message : err),
+  );
+}
+
+/**
+ * Delete a single benchmark run. The run and its results go in one SQLite
+ * statement (the result tables cascade), so the delete either happens
+ * completely or not at all; the InfluxDB copy is removed afterwards.
+ */
 export async function deleteRun(runId: number): Promise<void> {
   const db = getDb();
   const run = await db.query.benchmarkRuns.findFirst({ where: eq(benchmarkRuns.runId, runId) });
@@ -630,15 +507,11 @@ export async function deleteRun(runId: number): Promise<void> {
     throw new BenchmarkBusyError('Cannot delete a benchmark that is currently running');
   }
 
-  // Remove both measurements for this run
-  await Promise.all([
-    deleteInfluxData('benchmark_points',   { run_id: String(runId) }),
-    deleteInfluxData('benchmark_profiles', { run_id: String(runId) }),
-  ]);
   await db.delete(benchmarkRuns).where(eq(benchmarkRuns.runId, runId));
+  deleteInfluxCopy(`run ${runId}`, { run_id: String(runId) });
 }
 
-/** Delete all benchmark runs for a drive from both InfluxDB and SQLite. */
+/** Delete all benchmark runs for a drive, with their results, as deleteRun does for one. */
 export async function purgeAllRuns(driveId: number): Promise<void> {
   const db = getDb();
   const driveRow = await db.query.drives.findFirst({ where: eq(drives.driveId, driveId) });
@@ -652,9 +525,6 @@ export async function purgeAllRuns(driveId: number): Promise<void> {
   });
   if (active) throw new BenchmarkBusyError('Cannot purge while a benchmark is running');
 
-  await Promise.all([
-    deleteInfluxData('benchmark_points',   { serial: driveRow.serialNumber }),
-    deleteInfluxData('benchmark_profiles', { serial: driveRow.serialNumber }),
-  ]);
   await db.delete(benchmarkRuns).where(eq(benchmarkRuns.driveId, driveId));
+  deleteInfluxCopy(`runs of drive ${driveRow.serialNumber}`, { serial: driveRow.serialNumber });
 }

@@ -188,6 +188,31 @@ export function initDb(): void {
       failing   INTEGER,
       PRIMARY KEY (drive_id, attr_key, ts)
     ) WITHOUT ROWID;
+
+    -- Benchmark results (see services/benchmarkResults.ts). Deleting a run
+    -- deletes its results with it.
+    -- Position curve, one row per sample in disk order:
+    CREATE TABLE IF NOT EXISTS benchmark_points (
+      run_id    INTEGER NOT NULL REFERENCES benchmark_runs(run_id) ON DELETE CASCADE,
+      idx       INTEGER NOT NULL,
+      position  INTEGER NOT NULL,
+      speed_bps REAL    NOT NULL,
+      PRIMARY KEY (run_id, idx)
+    ) WITHOUT ROWID;
+
+    -- fio profile results, one row per profile:
+    CREATE TABLE IF NOT EXISTS benchmark_profile_results (
+      run_id      INTEGER NOT NULL REFERENCES benchmark_runs(run_id) ON DELETE CASCADE,
+      profile     TEXT    NOT NULL,
+      bw_bps      REAL    NOT NULL,
+      iops        REAL    NOT NULL,
+      lat_mean_ns REAL    NOT NULL,
+      lat_p50_ns  REAL    NOT NULL,
+      lat_p95_ns  REAL    NOT NULL,
+      lat_p99_ns  REAL    NOT NULL,
+      lat_p999_ns REAL    NOT NULL,
+      PRIMARY KEY (run_id, profile)
+    ) WITHOUT ROWID;
   `);
 
   // Additive migration: add zone columns to pre-existing databases.
@@ -199,6 +224,9 @@ export function initDb(): void {
     'ALTER TABLE drive_alert_thresholds ADD COLUMN temp_too_hot_celsius INTEGER',
     'ALTER TABLE benchmark_schedules ADD COLUMN label TEXT',
     'ALTER TABLE smart_cache ADD COLUMN attributes_json TEXT',
+    // 1 once a run's results live in the benchmark result tables. Runs recorded
+    // before those tables existed stay 0 until their results are imported.
+    'ALTER TABLE benchmark_runs ADD COLUMN results_stored INTEGER NOT NULL DEFAULT 0',
   ]) {
     try { sqlite.exec(col); } catch { /* column already exists — safe to ignore */ }
   }
