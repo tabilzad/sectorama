@@ -123,8 +123,8 @@ or `docker compose` over SSH.
 
 | Folder                                 | Contents                                                     |
 |----------------------------------------|--------------------------------------------------------------|
-| `/mnt/user/appdata/sectorama`          | SQLite database: drive registry, schedules, alerts, settings |
-| `/mnt/user/appdata/sectorama-influxdb` | InfluxDB data: SMART history and benchmark results           |
+| `/mnt/user/appdata/sectorama`          | SQLite database: drive registry, benchmark results, recent SMART history, schedules, alerts, settings |
+| `/mnt/user/appdata/sectorama-influxdb` | InfluxDB data: long-term SMART history and a copy of benchmark results |
 
 Things to know:
 
@@ -223,8 +223,8 @@ The compose files pass the variables through from `.env` as blank-by-default, so
 
 | Store                         | What lives there                                                                                                                        |
 |-------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| **SQLite** (`better-sqlite3`) | Drive registry, benchmark run metadata, schedules, latest SMART cache, recent SMART history (short-range charts), notification channels, subscriptions, per-drive alert thresholds |
-| **InfluxDB v2**               | Benchmark speed points, benchmark profile results, and every SMART reading for as long as the bucket's retention (long-range charts)     |
+| **SQLite** (`better-sqlite3`) | Drive registry, benchmark runs with their speed curves and fio profile results, schedules, latest SMART cache, recent SMART history (short-range charts), notification channels, subscriptions, per-drive alert thresholds |
+| **InfluxDB v2**               | Every SMART reading for as long as the bucket's retention (long-range charts), and a copy of every benchmark result for dashboards built on InfluxDB |
 
 ---
 
