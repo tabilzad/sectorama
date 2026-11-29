@@ -16,6 +16,10 @@ const TIME_RANGES = [
   { label: '7 days',   from: '-7d' },
   { label: '30 days',  from: '-30d' },
   { label: '90 days',  from: '-90d' },
+  // 30 days and longer are read from InfluxDB, averaged into ~500 points with peaks kept.
+  { label: '1 year',   from: '-1y' },
+  // Everything InfluxDB still holds; the server sizes the chart to the data that exists.
+  { label: 'All',      from: '-10y' },
 ];
 
 interface AttrOption { label: string; value: string; }

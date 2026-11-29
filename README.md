@@ -51,7 +51,9 @@
   so concurrent jobs can never distort each other's results
 - **SMART history** — scheduled polling with attribute trends charted over time. Polls skip
   drives that are in standby so monitoring never spins a disk up, and query only a few drives at a time;
-  interval, concurrency and the standby rule are all set from the Settings page
+  interval, concurrency and the standby rule are all set from the Settings page. Ranges up to 7 days show every
+  poll from the local database; 30 days, 90 days, 1 year and All are read from InfluxDB and averaged into about
+  500 points per chart, with each window's peak kept so short spikes stay visible
 - **Benchmark schedules** — cron-based per-drive or global schedules
 - **Notifications** — alert channels (Webhook, Slack) with per-alert-type subscriptions; transition-only firing (once on
   condition onset, silent until it clears and re-triggers); per-drive temperature threshold overrides
@@ -191,7 +193,7 @@ npm test            # backend unit + API validation tests
 | `UNRAID_EMHTTP_DIR`                   | `/var/local/emhttp`     | Directory holding Unraid's `disks.ini`; used instead when present  |
 | `SMART_POLL_INTERVAL_MINUTES`         | _(unset)_               | Pins the SMART poll interval (see [Settings](#settings))          |
 | `SMART_POLL_CONCURRENCY`              | _(unset)_               | Pins the number of drives queried at the same time                |
-| `SMART_HISTORY_RETENTION_DAYS`        | _(unset)_               | Pins the number of days of SMART history kept; `0` keeps everything |
+| `SMART_HISTORY_RETENTION_DAYS`        | _(unset)_               | Pins the days of detailed SMART history kept locally; `0` keeps everything |
 | `BENCHMARK_NUM_POINTS`                | _(unset)_               | Pins the default number of positions sampled per run              |
 | `TEMPERATURE_ALERT_THRESHOLD_CELSIUS` | _(unset)_               | Pins the default temperature alert threshold                      |
 
@@ -207,7 +209,7 @@ restarts and need no redeploy to change:
 | Skip drives in standby  | on      | Scheduled polls never spin a sleeping disk up                                           |
 | Poll interval           | 5 min   | Takes effect immediately; the poller is rescheduled without a restart                   |
 | Drives polled at once   | 4       | Upper bound on simultaneous `smartctl` processes                                        |
-| SMART history retention | 180 days | Older readings are removed by a clean-up that runs once a day; `0` keeps everything    |
+| SMART history retention | 30 days | Detailed history kept locally for the 24-hour and 7-day charts; older readings are removed once a day; `0` keeps everything. Longer ranges come from InfluxDB and follow its own retention |
 | Default sample points   | 11      | Used by manual runs and new schedules that do not choose their own value                |
 | Temperature defaults    | 25 / 40 / 50 / 60 °C | Zones for drives without per-drive settings; the Warm → Hot boundary (50) is the alert threshold |
 
@@ -221,8 +223,8 @@ The compose files pass the variables through from `.env` as blank-by-default, so
 
 | Store                         | What lives there                                                                                                                        |
 |-------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| **SQLite** (`better-sqlite3`) | Drive registry, benchmark run metadata, schedules, latest SMART cache, SMART history, notification channels, subscriptions, per-drive alert thresholds |
-| **InfluxDB v2**               | Benchmark speed points, benchmark profile results, and a copy of every SMART reading                                                    |
+| **SQLite** (`better-sqlite3`) | Drive registry, benchmark run metadata, schedules, latest SMART cache, recent SMART history (short-range charts), notification channels, subscriptions, per-drive alert thresholds |
+| **InfluxDB v2**               | Benchmark speed points, benchmark profile results, and every SMART reading for as long as the bucket's retention (long-range charts)     |
 
 ---
 

@@ -76,6 +76,8 @@ interface SmartPoint {
   timestamp: string;
   value:     number;
   rawValue:  number;
+  /** Set on long ranges, where each point summarises a time window: its highest value, `value` being its average. */
+  peak?:     number;
 }
 
 interface SmartAttributeChartProps {
@@ -84,6 +86,19 @@ interface SmartAttributeChartProps {
   height?:     number;
   /** Per-drive zone thresholds. Falls back to DEFAULT_ZONE_CONFIG when omitted. */
   zoneConfig?: TempZoneConfig;
+}
+
+/** "6 h", "2 d": the typical spacing of summarised points, for the chart header. */
+function formatWindow(ms: number): string {
+  const min = ms / 60_000;
+  if (min < 90)       return `${Math.round(min)} min`;
+  if (min < 48 * 60)  return `${Math.round(min / 60)} h`;
+  return `${Math.round(min / 1440)} d`;
+}
+
+/** At most two decimals: averages and float readings would otherwise print as 39.826284287046256. */
+function formatValue(v: number): string {
+  return Number.isInteger(v) ? String(v) : String(Math.round(v * 100) / 100);
 }
 
 function formatDate(ts: string): string {
@@ -101,9 +116,11 @@ interface ChartTooltipProps {
   label?:   string;
   isTemp:   boolean;
   zones:    TempZoneDef[];
+  /** Points are window summaries: label the temperature rows Average and Peak. */
+  summarised: boolean;
 }
 
-function ChartTooltip({ active, payload, label, isTemp, zones }: ChartTooltipProps) {
+function ChartTooltip({ active, payload, label, isTemp, zones, summarised }: ChartTooltipProps) {
   if (!active || !payload?.length) return null;
   return (
     <div style={{ background: '#1a1a24', border: '1px solid #333345', borderRadius: 6, padding: '8px 12px', minWidth: 160 }}>
@@ -116,11 +133,14 @@ function ChartTooltip({ active, payload, label, isTemp, zones }: ChartTooltipPro
           const zone = getTempZone(p.value, zones);
           return (
             <div key={p.dataKey} className="flex items-center gap-2">
+              {summarised && (
+                <span className="text-xs text-gray-500 w-12">{p.dataKey === 'peak' ? 'Peak' : 'Average'}</span>
+              )}
               <span
                 className="font-mono text-base font-semibold"
                 style={{ color: zone?.fill ?? '#e2e8f0' }}
               >
-                {p.value}°C
+                {formatValue(p.value)}°C
               </span>
               {zone && (
                 <span
@@ -138,7 +158,7 @@ function ChartTooltip({ active, payload, label, isTemp, zones }: ChartTooltipPro
           <div key={p.dataKey} className="flex items-center gap-1.5 text-xs mb-0.5">
             <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: p.color, flexShrink: 0 }} />
             <span className="text-gray-400">{p.name}:</span>
-            <span className="text-gray-200 font-mono ml-auto pl-2">{p.value}</span>
+            <span className="text-gray-200 font-mono ml-auto pl-2">{formatValue(p.value)}</span>
           </div>
         );
       })}
@@ -150,6 +170,7 @@ function ChartTooltip({ active, payload, label, isTemp, zones }: ChartTooltipPro
 
 const VALUE_COLOR = '#2b908f';
 const RAW_COLOR   = '#7798BF';
+const PEAK_COLOR  = '#e0a458';
 // Unique IDs so multiple chart instances on the same page don't share gradients
 const GRAD_VALUE  = 'smartGradValue';
 const GRAD_TEMP   = 'smartGradTemp';
@@ -161,17 +182,25 @@ export default function SmartAttributeChart({ points, attrName, height = 300, zo
 
   const isTemp  = isTemperatureAttr(attrName);
   const count   = points.length;
-  const data    = points.map(p => ({ time: p.timestamp, value: p.value, rawValue: p.rawValue }));
+  const data    = points.map(p => ({ time: p.timestamp, value: p.value, rawValue: p.rawValue, peak: p.peak }));
+  // Long ranges arrive as window summaries. The peak line is drawn for temperature
+  // only: for other attributes a window's highest value is not the one that matters.
+  const summarised = points.some(p => p.peak !== undefined);
+  const showPeak   = summarised && isTemp;
+  const spacing    = count > 1
+    ? (new Date(points[count - 1]!.timestamp).getTime() - new Date(points[0]!.timestamp).getTime()) / (count - 1)
+    : 0;
   const cfg     = zoneConfig ?? DEFAULT_ZONE_CONFIG;
   const zones   = buildZones(cfg);
 
   // Temperature: anchor Y so zone bands are always contextually useful
   let yDomain: [number, number] | undefined;
   if (isTemp) {
-    const vals  = points.map(p => p.value);
+    const vals  = points.map(p => (showPeak ? p.peak ?? p.value : p.value));
     const dMin  = Math.min(...vals);
     const dMax  = Math.max(...vals);
-    yDomain = [Math.min(dMin - 3, cfg.normal - 5), Math.max(dMax + 5, cfg.warm + 10)];
+    // Whole degrees, so averages and peaks with decimals never put a 60.2° label on the axis.
+    yDomain = [Math.floor(Math.min(dMin - 3, cfg.normal - 5)), Math.ceil(Math.max(dMax + 5, cfg.warm + 10))];
   }
 
   const dotCfg    = getDotConfig(count, VALUE_COLOR);
@@ -187,8 +216,13 @@ export default function SmartAttributeChart({ points, attrName, height = 300, zo
       <div className="flex items-center justify-between mb-3">
         <p className="text-xs text-gray-500">
           {attrName} — {count.toLocaleString()} data point{count !== 1 ? 's' : ''}
+          {summarised && spacing > 0 && (
+            <span className="text-gray-600">
+              {' '}· each averages ~{formatWindow(spacing)}{showPeak ? ', with its peak' : ''}
+            </span>
+          )}
         </p>
-        {count > 80 && (
+        {count > 80 && !summarised && (
           <p className="text-xs text-gray-600">
             {count > 288 ? 'High density — dots hidden for clarity' : 'Dots reduced for clarity'}
           </p>
@@ -247,6 +281,7 @@ export default function SmartAttributeChart({ points, attrName, height = 300, zo
                 label={props.label as string | undefined}
                 isTemp={isTemp}
                 zones={zones}
+                summarised={showPeak}
               />
             )}
           />
@@ -270,6 +305,21 @@ export default function SmartAttributeChart({ points, attrName, height = 300, zo
             activeDot={dotCfg.activeDot}
             isAnimationActive={false}
           />
+
+          {/* Window peaks — thin line above the average, temperature on long ranges only */}
+          {showPeak && (
+            <Line
+              type="monotone"
+              dataKey="peak"
+              name="Peak"
+              stroke={PEAK_COLOR}
+              strokeWidth={1}
+              strokeOpacity={0.8}
+              dot={false}
+              activeDot={{ r: 3, strokeWidth: 0 }}
+              isAnimationActive={false}
+            />
+          )}
 
           {/* Raw value — dashed line only, no fill, non-temperature only */}
           {!isTemp && (
