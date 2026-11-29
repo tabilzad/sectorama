@@ -109,6 +109,14 @@ export const sendOptions = { timeoutMs: 15_000 };
 /**
  * POST a JSON body and fail on any non-2xx answer. Bounded by sendOptions.timeoutMs
  * so an unresponsive server cannot hold up the delivery of other alerts.
+ *
+ * Redirects are not followed. fetch would turn the POST into a GET on a 301 or
+ * 302 (http:// to https://, a moved ntfy server), the GET would succeed, and
+ * the alert would be reported sent while nothing was published. A redirect is
+ * reported as a failure that names where the server points instead.
+ *
+ * Error messages never contain credentials from the URL, since they are stored
+ * in the alert history and logged.
  */
 export async function postJson(
   url:     string,
@@ -116,17 +124,52 @@ export async function postJson(
   label:   string,
   headers: Record<string, string> = {},
 ): Promise<void> {
-  const res = await fetch(url, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body:    JSON.stringify(body),
-    signal:  AbortSignal.timeout(sendOptions.timeoutMs),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method:   'POST',
+      headers:  { 'Content-Type': 'application/json', ...headers },
+      body:     JSON.stringify(body),
+      redirect: 'manual',
+      signal:   AbortSignal.timeout(sendOptions.timeoutMs),
+    });
+  } catch (err) {
+    throw new Error(`${label} POST failed: ${describeFetchError(err)}`);
+  }
+  if (res.status >= 300 && res.status < 400) {
+    const location = res.headers.get('location');
+    throw new Error(
+      `${label} POST failed: the server redirected (${res.status})` +
+      (location ? ` to ${redactUrl(new URL(location, url).toString())}; use that URL instead` : ''),
+    );
+  }
   if (!res.ok) {
     // A short excerpt of the answer explains most failures (bad token, unknown topic).
     const text = (await res.text().catch(() => '')).slice(0, 200).trim();
     throw new Error(`${label} POST failed: ${res.status} ${res.statusText}${text ? ` — ${text}` : ''}`);
   }
+}
+
+/**
+ * Why a request never got an answer. fetch reports every network failure as
+ * "fetch failed"; the cause (refused, unknown host, certificate) is what a
+ * user can act on.
+ */
+export function describeFetchError(err: unknown): string {
+  if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+    const ms = sendOptions.timeoutMs;
+    return `no answer within ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`}`;
+  }
+  const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
+  const code  = cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : '';
+  const why   = cause instanceof Error ? cause.message : '';
+  const base  = err instanceof Error ? err.message : String(err);
+  return redactUrl(why && why !== base ? `${base} (${code ? `${code}: ` : ''}${why})` : code ? `${base} (${code})` : base);
+}
+
+/** Replace user:password@ in any URL inside `text` with ***@. */
+export function redactUrl(text: string): string {
+  return text.replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/gi, '$1***@');
 }
 
 /** The server URL without trailing slashes, so paths can be appended. */

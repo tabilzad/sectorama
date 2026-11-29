@@ -8,20 +8,25 @@ import { getSqlite } from '../db/index.js';
  * sectors, a weakening head) before SMART reports anything, so this is an early
  * warning only a benchmark tool can give.
  *
- * Each completed run is reduced to one speed: the average of its position curve
- * (sequential read sampled across the whole disk, the same measurement the
- * speed curve chart shows), or its single-stream sequential read profile when a
- * run has no curve. A drive counts as slower when CONFIRM_RUNS consecutive runs
- * are each more than THRESHOLD below its usual speed: the median of the up to
- * BASELINE_RUNS runs before them. Requiring consecutive runs keeps a single
- * noisy run (a parity check or mover running at the same time) from raising an
- * alarm.
+ * Each completed run is reduced to one speed: its single-stream sequential read
+ * profile (seq_1m_qd1), a 30-second read of a fixed middle-of-disk region after
+ * a 5-second ramp. That makes runs comparable regardless of how many curve
+ * points they sampled, and keeps the spin-up of a sleeping disk out of the
+ * number. Drives whose runs have no profile results fall back to the average
+ * of the position curve.
+ *
+ * A drive counts as slower when CONFIRM_RUNS consecutive runs are each more
+ * than THRESHOLD below its usual speed: the median of the up to BASELINE_RUNS
+ * earlier runs that were not slow themselves. Requiring consecutive runs keeps
+ * a single noisy run (a parity check or mover running at the same time) from
+ * raising an alarm.
  *
  * Once a slowdown begins, the usual speed is frozen at its value from before
- * the slowdown. Otherwise the slow runs would gradually become "usual", and a
- * drive that stayed slow would be reported back to normal after a few weeks.
- * The slowdown ends only when a run is back within THRESHOLD of that frozen
- * speed.
+ * the slowdown, and the slow runs never become part of the usual speed, even
+ * after the drive recovers. Otherwise a drive that stayed or turned slow again
+ * would gradually be reported normal. The slowdown ends only when CONFIRM_RUNS
+ * consecutive runs are back within THRESHOLD of the frozen speed, so one good
+ * run in the middle of a slowdown does not end it.
  *
  * Everything is derived from the run history itself, so there is no state to
  * store, and the same history always gives the same verdict.
@@ -29,7 +34,7 @@ import { getSqlite } from '../db/index.js';
 
 /** Fraction below the usual speed that counts as slower. */
 export const THRESHOLD = 0.2;
-/** Consecutive slow runs needed before a slowdown is reported. */
+/** Consecutive slow runs needed before a slowdown is reported, and good runs before it ends. */
 export const CONFIRM_RUNS = 2;
 /** Earlier runs whose median is the usual speed. */
 export const BASELINE_RUNS = 5;
@@ -58,30 +63,50 @@ const median = (xs: number[]): number => {
 /** The verdict after each run of a chronological list of run speeds. */
 export function assess(speeds: number[]): TrendPoint[] {
   const out: TrendPoint[] = [];
+  /** Runs that count towards the usual speed: never ones judged slow. */
+  const usual: Array<{ i: number; speed: number }> = [];
   let frozen: number | null = null;
+  let goodStreak = 0;
 
   for (let i = 0; i < speeds.length; i++) {
+    const speed = speeds[i]!;
+
     if (frozen !== null) {
-      if (speeds[i]! >= frozen * (1 - THRESHOLD)) {
-        out.push({ status: 'normal', baseline: frozen, recovered: true });
-        frozen = null;
-      } else {
+      if (speed < frozen * (1 - THRESHOLD)) {
+        goodStreak = 0;
         out.push({ status: 'slower', baseline: frozen, recovered: false });
+        continue;
       }
+      goodStreak++;
+      if (goodStreak < CONFIRM_RUNS) {
+        out.push({ status: 'slower', baseline: frozen, recovered: false });
+        continue;
+      }
+      // Back to normal: the good runs that ended the slowdown count as usual again.
+      for (let j = i + 1 - goodStreak; j <= i; j++) usual.push({ i: j, speed: speeds[j]! });
+      out.push({ status: 'normal', baseline: frozen, recovered: true });
+      frozen = null;
+      goodStreak = 0;
       continue;
     }
 
     const recentStart = i + 1 - CONFIRM_RUNS;
-    if (recentStart < MIN_BASELINE_RUNS) {
+    const pool        = usual.filter(u => u.i < recentStart).slice(-BASELINE_RUNS).map(u => u.speed);
+    if (recentStart < 0 || pool.length < MIN_BASELINE_RUNS) {
+      usual.push({ i, speed });
       out.push({ status: 'insufficient', baseline: null, recovered: false });
       continue;
     }
-    const baseline = median(speeds.slice(Math.max(0, recentStart - BASELINE_RUNS), recentStart));
+    const baseline = median(pool);
     const recent   = speeds.slice(recentStart, i + 1);
     if (recent.every(s => s < baseline * (1 - THRESHOLD))) {
-      frozen = baseline;
+      frozen     = baseline;
+      goodStreak = 0;
+      // The run before this one was the slowdown's first: it does not count as usual either.
+      for (let k = usual.length - 1; k >= 0 && usual[k]!.i >= recentStart; k--) usual.pop();
       out.push({ status: 'slower', baseline, recovered: false });
     } else {
+      usual.push({ i, speed });
       out.push({ status: 'normal', baseline, recovered: false });
     }
   }
@@ -91,8 +116,11 @@ export function assess(speeds: number[]): TrendPoint[] {
 // ─── Reading run speeds ───────────────────────────────────────────────────────
 
 /**
- * One speed per completed run of a drive, oldest first. Runs whose results are
- * not in SQLite yet (earlier runs still waiting for the import) are left out.
+ * One speed per completed run of a drive, oldest first, all of the same kind:
+ * the sequential read profile when the drive's latest run has one, otherwise
+ * the curve average, so two different measurements are never compared. Runs
+ * whose results are not in SQLite yet (earlier runs still waiting for the
+ * import) are left out.
  */
 export function runSpeeds(driveId: number): RunSpeed[] {
   const rows = getSqlite()
@@ -106,20 +134,35 @@ export function runSpeeds(driveId: number): RunSpeed[] {
        ORDER BY r.started_at, r.run_id`)
     .all(driveId);
 
+  const has = (v: number | null): v is number => v !== null && v > 0;
+  const last = [...rows].reverse().find(r => has(r.seq) || has(r.curve));
+  if (!last) return [];
+  const metric: SpeedTrend['metric'] = has(last.seq) ? 'sequential' : 'curve';
   const out: RunSpeed[] = [];
   for (const r of rows) {
-    if (r.curve !== null && r.curve > 0)  out.push({ runId: r.run_id, speed: r.curve, metric: 'curve' });
-    else if (r.seq !== null && r.seq > 0) out.push({ runId: r.run_id, speed: r.seq,   metric: 'sequential' });
+    const speed = metric === 'sequential' ? r.seq : r.curve;
+    if (has(speed)) out.push({ runId: r.run_id, speed, metric });
   }
   return out;
 }
 
 /** The current speed trend of a drive, for the drive page. */
 export function speedTrend(driveId: number): SpeedTrend {
-  return summarise(runSpeeds(driveId));
+  return summarise(runSpeeds(driveId), alertChannelCount());
 }
 
-export function summarise(runs: RunSpeed[]): SpeedTrend {
+/** Enabled channels subscribed to slowdown alerts, so the drive page can say whether anyone is told. */
+function alertChannelCount(): number {
+  return getSqlite()
+    .prepare<[], number>(
+      'SELECT count(*) FROM notification_channels c JOIN notification_subscriptions s ON s.channel_id = c.id ' +
+      "WHERE c.enabled = 1 AND s.alert_type = 'benchmark_regression'",
+    )
+    .pluck()
+    .get() ?? 0;
+}
+
+export function summarise(runs: RunSpeed[], alertChannels = 0): SpeedTrend {
   const thresholdPercent = THRESHOLD * 100;
   const metric: SpeedTrend['metric'] = runs.at(-1)?.metric ?? 'curve';
   const points = assess(runs.map(r => r.speed));
@@ -128,7 +171,7 @@ export function summarise(runs: RunSpeed[]): SpeedTrend {
   if (!last || last.status === 'insufficient' || last.baseline === null) {
     return {
       status: 'insufficient', metric, baselineBps: null, recentBps: null, dropPercent: null,
-      runsNeeded: Math.max(0, MIN_BASELINE_RUNS + CONFIRM_RUNS - runs.length), thresholdPercent,
+      runsNeeded: Math.max(0, MIN_BASELINE_RUNS + CONFIRM_RUNS - runs.length), thresholdPercent, alertChannels,
     };
   }
   const recent    = runs.slice(-CONFIRM_RUNS).map(r => r.speed);
@@ -141,6 +184,7 @@ export function summarise(runs: RunSpeed[]): SpeedTrend {
     dropPercent: Math.round((1 - recentBps / last.baseline) * 1000) / 10,
     runsNeeded:  0,
     thresholdPercent,
+    alertChannels,
   };
 }
 

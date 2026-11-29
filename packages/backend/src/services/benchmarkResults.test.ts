@@ -6,7 +6,10 @@ import { getDb, getSqlite, initDb } from '../db/index.js';
 import { scanDisks, registerDrives } from './diskDiscovery.js';
 import {
   getRunResults,
+  importDriveRuns,
   importLegacyBenchmarkResults,
+  LEGACY_RETRY_COOLDOWN_MS,
+  resetLegacyCooldown,
   readRunResults,
   storeCurvePoints,
   storeProfileResults,
@@ -91,6 +94,7 @@ before(async () => {
 
 beforeEach(() => {
   getSqlite().exec('DELETE FROM benchmark_runs;');   // result rows cascade
+  resetLegacyCooldown();
 });
 
 // ─── Storing and reading ──────────────────────────────────────────────────────
@@ -193,13 +197,41 @@ describe('results of earlier runs', () => {
 
   it('come back empty while InfluxDB is unreachable and are imported once it is back', async () => {
     const runId = legacyRun(driveA);
+    const t0    = 1_000_000;
 
-    assert.deepEqual(await getRunResults(ref(runId), failingInflux), { points: [], profileResults: [] });
+    assert.deepEqual(await getRunResults(ref(runId), failingInflux, t0), { points: [], profileResults: [] });
     assert.equal(runRow(runId).results_stored, 0);
 
     const influx = fakeInflux();
-    assert.deepEqual((await getRunResults(ref(runId), influx.source)).points, CURVE);
+    assert.deepEqual((await getRunResults(ref(runId), influx.source, t0 + LEGACY_RETRY_COOLDOWN_MS)).points, CURVE);
     assert.equal(runRow(runId).results_stored, 1);
+  });
+
+  it('do not make every read wait on an InfluxDB that just failed', async () => {
+    const [r1, r2, r3] = [legacyRun(driveA), legacyRun(driveA), legacyRun(driveA)];
+    const t0 = 2_000_000;
+    let asked = 0;
+    const timingOut: LegacyResultsSource = async () => { asked++; throw new Error('request timed out'); };
+
+    // The drive page reads run after run: only the first one waits on InfluxDB.
+    for (const id of [r1, r2, r3]) await getRunResults(ref(id), timingOut, t0 + 1);
+    assert.equal(asked, 1);
+
+    // A minute later it is asked again.
+    const influx = fakeInflux();
+    await getRunResults(ref(r2), influx.source, t0 + 1 + LEGACY_RETRY_COOLDOWN_MS);
+    assert.deepEqual(influx.asked, [r2]);
+  });
+
+  it("are imported per drive before the drive's history is judged", async () => {
+    const a1 = legacyRun(driveA);
+    const a2 = legacyRun(driveA, 'failed');
+    const b1 = legacyRun(driveB);
+    const influx = fakeInflux();
+
+    await importDriveRuns(driveA, influx.source);
+    assert.deepEqual(influx.asked, [a1, a2]);
+    assert.equal(runRow(b1).results_stored, 0);
   });
 
   it('count as imported when InfluxDB has nothing for them, so they are not asked for again', async () => {

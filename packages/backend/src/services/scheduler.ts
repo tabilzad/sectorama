@@ -37,13 +37,17 @@ async function runSchedule(scheduleId: number, driveId: number | null, numPoints
       );
       continue;
     }
+    let runId: number | null = null;
     try {
-      const runId = await createRun(did, numPoints, 'scheduled');
+      runId = await createRun(did, numPoints, 'scheduled');
       await executeBenchmark(runId);
-      notifyBenchmarkComplete(runId, did, scheduleLabel)
-        .catch(err => console.error('[scheduler] Benchmark notify failed:', err));
     } catch (err) {
       console.error(`[scheduler] Benchmark failed for drive ${did}:`, err);
+    }
+    // Reported either way: the report says "Benchmark failed" for a failed run.
+    if (runId !== null) {
+      notifyBenchmarkComplete(runId, did, scheduleLabel)
+        .catch(err => console.error('[scheduler] Benchmark notify failed:', err));
     }
   }
 

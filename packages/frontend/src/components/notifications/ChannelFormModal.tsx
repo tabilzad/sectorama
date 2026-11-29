@@ -121,17 +121,27 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                   type="button"
                   role="radio"
                   aria-checked={type === t.type}
+                  // An existing channel keeps its type: the server stores the config
+                  // under the original type, so switching would break delivery.
+                  // The hint below the buttons explains why; a title here would replace
+                  // the service's name for screen readers.
+                  disabled={!!initial && t.type !== initial.type}
                   onClick={() => setType(t.type)}
                   className={`py-2 rounded-lg text-sm font-medium border transition-colors ${
                     type === t.type
                       ? 'border-accent bg-accent/10 text-white'
                       : 'border-surface-300 text-gray-500 hover:text-gray-300'
-                  }`}
+                  } disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-gray-500`}
                 >
                   {t.label}
                 </button>
               ))}
             </div>
+            {initial && (
+              <p className="text-xs text-gray-500 mt-1.5">
+                A channel's type can't be changed. To use another service, add a new channel.
+              </p>
+            )}
           </div>
 
           {/* Name */}
@@ -179,7 +189,9 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                 value={ntfyTopic}
                 onChange={e => setNtfyTopic(e.target.value)}
                 placeholder="e.g. nas-alerts-7f3k9q"
-                pattern="[-_A-Za-z0-9]{1,64}"
+                // The hyphen is escaped: browsers compile pattern with the v flag,
+                // which rejects an unescaped "-" in a class and drops the check.
+                pattern="[A-Za-z0-9_\-]{1,64}"
                 title="1-64 letters, digits, - or _"
                 extraClassName="font-mono"
               />

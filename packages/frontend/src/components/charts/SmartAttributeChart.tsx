@@ -88,6 +88,17 @@ interface SmartAttributeChartProps {
   zoneConfig?: TempZoneConfig;
 }
 
+/**
+ * The usual distance between consecutive points, i.e. the window each summary
+ * covers. The median gap, not the overall span divided by the count: windows
+ * missing while a drive slept would otherwise make each look longer.
+ */
+function typicalGap(points: SmartPoint[]): number {
+  const times = [...new Set(points.map(p => new Date(p.timestamp).getTime()))].sort((a, b) => a - b);
+  const gaps  = times.slice(1).map((t, i) => t - times[i]!).sort((a, b) => a - b);
+  return gaps.length ? gaps[Math.floor(gaps.length / 2)]! : 0;
+}
+
 /** "6 h", "2 d": the typical spacing of summarised points, for the chart header. */
 function formatWindow(ms: number): string {
   const min = ms / 60_000;
@@ -187,9 +198,7 @@ export default function SmartAttributeChart({ points, attrName, height = 300, zo
   // only: for other attributes a window's highest value is not the one that matters.
   const summarised = points.some(p => p.peak !== undefined);
   const showPeak   = summarised && isTemp;
-  const spacing    = count > 1
-    ? (new Date(points[count - 1]!.timestamp).getTime() - new Date(points[0]!.timestamp).getTime()) / (count - 1)
-    : 0;
+  const spacing    = typicalGap(points);
   const cfg     = zoneConfig ?? DEFAULT_ZONE_CONFIG;
   const zones   = buildZones(cfg);
 

@@ -73,6 +73,10 @@ function prepare(db: Database.Database) {
     ),
     // Runs still in progress are skipped: they were created by this version and
     // write their own results.
+    pendingForDrive: db.prepare<[number], { run_id: number; started_at: string; status: string }>(
+      "SELECT run_id, started_at, status FROM benchmark_runs " +
+      "WHERE drive_id = ? AND results_stored = 0 AND status NOT IN ('pending', 'running') ORDER BY run_id",
+    ),
     pendingImport:  db.prepare<[], { run_id: number; started_at: string }>(
       "SELECT run_id, started_at FROM benchmark_runs " +
       "WHERE results_stored = 0 AND status NOT IN ('pending', 'running') ORDER BY run_id",
@@ -152,25 +156,60 @@ export function readRunResults(runId: number): RunResults {
 }
 
 /**
+ * After an import fails, reads stop asking InfluxDB for this long. An
+ * InfluxDB that drops packets rather than refusing them makes each lookup wait
+ * for its timeout, and the drive page imports one run after another: without
+ * the pause, a drive with many unimported runs would take minutes to open.
+ */
+export const LEGACY_RETRY_COOLDOWN_MS = 60_000;
+let legacyFailedAt = Number.NEGATIVE_INFINITY;
+
+/** Forget an earlier failure, so the next read tries InfluxDB again. For tests. */
+export function resetLegacyCooldown(): void {
+  legacyFailedAt = Number.NEGATIVE_INFINITY;
+}
+
+/**
  * Results of one run, importing them first if the run predates the SQLite
  * tables. If that import fails because InfluxDB is unreachable, the run comes
- * back with empty results and the import is tried again on the next read or
- * start.
+ * back with empty results and the import is tried again later: after
+ * LEGACY_RETRY_COOLDOWN_MS on a read, or at the next start.
  */
 export async function getRunResults(
   run:    RunRef,
   source: LegacyResultsSource = fetchLegacyResults,
+  now:    number = Date.now(),
 ): Promise<RunResults> {
   if (run.resultsStored || run.status === 'pending' || run.status === 'running') {
     return readRunResults(run.runId);
+  }
+  if (now - legacyFailedAt < LEGACY_RETRY_COOLDOWN_MS) {
+    return readRunResults(run.runId);   // InfluxDB failed moments ago: do not wait on it again
   }
   try {
     const results = await source(run.runId, run.startedAt);
     storeImported(run.runId, results);
     return readRunResults(run.runId);
   } catch (err) {
+    legacyFailedAt = now;
     console.warn(`[benchmarkResults] could not import results of run ${run.runId}; will retry:`, errorText(err));
     return { points: [], profileResults: [] };
+  }
+}
+
+/**
+ * Import one drive's runs that predate the SQLite tables, so a verdict drawn
+ * from its history (the speed trend) includes them. Stops at the first failure,
+ * like the startup pass.
+ */
+export async function importDriveRuns(
+  driveId: number,
+  source:  LegacyResultsSource = fetchLegacyResults,
+  now:     number = Date.now(),
+): Promise<void> {
+  for (const run of statements().pendingForDrive.all(driveId)) {
+    await getRunResults({ runId: run.run_id, startedAt: run.started_at, status: run.status, resultsStored: false }, source, now);
+    if (now - legacyFailedAt < LEGACY_RETRY_COOLDOWN_MS) return;
   }
 }
 
@@ -200,6 +239,7 @@ export async function importLegacyBenchmarkResults(
       storeImported(runId, await source(runId, startedAt));
       summary.imported++;
     } catch (err) {
+      legacyFailedAt = Date.now();
       summary.failed = pending.length - summary.imported;
       console.warn(
         `[benchmarkResults] import stopped at run ${runId} (${summary.failed} left, retried on next start):`,
