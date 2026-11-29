@@ -255,7 +255,9 @@ export async function fetchLegacyResults(runId: number, startedAt: string): Prom
     return undefined;
   });
   const points = Array.from(byTime.entries())
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    // By instant, not by text: InfluxDB drops trailing zeros from fractional
+    // seconds (.030Z comes back as .03Z), which sorts after .035Z as text.
+    .sort(([a], [b]) => Date.parse(a) - Date.parse(b))
     .filter(([, v]) => v.speed !== undefined)
     .map(([, v]) => ({ position: v.position ?? 0, speedBps: v.speed! }));
 
