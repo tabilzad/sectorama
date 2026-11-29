@@ -18,6 +18,7 @@ import { getCommunitySharingEnabled, getRuntimeSettings } from './settingsServic
 import { getSmartCacheRow, getSmartReadingFromCache } from './smartService.js';
 import type { BenchmarkRunRow, DriveRow } from '../db/schema.js';
 import { gatherEnvironmentInfo } from './environmentInfo.js';
+import { evaluateSpeedTrend } from './notifications/notificationService.js';
 import { buildCommunityReport } from './communityReport.js';
 import { createUploader } from './communityUploader.js';
 import type {
@@ -413,6 +414,10 @@ async function executeBenchmarkLocked(
       .where(eq(benchmarkRuns.runId, runId));
 
     broadcast({ type: 'benchmark_completed', runId, driveId: runRow.driveId });
+
+    // Did this run confirm a slowdown, or end one? Alerts on the change only (see benchmarkTrend.ts).
+    evaluateSpeedTrend(runRow.driveId)
+      .catch(err => console.warn('[benchmarkEngine] speed trend check failed', err));
 
     // Fire-and-forget community report (only when user has opted in)
     void (async () => {

@@ -232,12 +232,37 @@ export interface SystemStats {
  *                        or an attribute starts reporting failure or needs attention
  *   temperature        — above threshold, and the recovery below it
  *   drive_missing      — a registered drive disappears from the host, and its return
+ *   benchmark_regression — benchmarks show the drive reading markedly slower than its own
+ *                        usual speed on consecutive runs, and its return to normal
  *   benchmark_complete — scheduled benchmark reports
  */
-export const ALERT_TYPES = ['smart_error', 'smart_attribute', 'temperature', 'drive_missing', 'benchmark_complete'] as const;
+export const ALERT_TYPES = ['smart_error', 'smart_attribute', 'temperature', 'drive_missing', 'benchmark_regression', 'benchmark_complete'] as const;
 export type AlertType = typeof ALERT_TYPES[number];
 /** Superset of AlertType — includes derived events that share a parent subscription. */
-export type AlertEventType = AlertType | 'temperature_recovery' | 'drive_returned';
+export type AlertEventType = AlertType | 'temperature_recovery' | 'drive_returned' | 'benchmark_recovered';
+
+/**
+ * How a drive's read speed compares with its own usual speed, judged from its
+ * completed benchmark runs (see services/benchmarkTrend.ts).
+ *   insufficient — not enough runs yet to know the drive's usual speed
+ *   normal       — the latest runs are within the usual range
+ *   slower       — consecutive runs read markedly slower than usual
+ */
+export interface SpeedTrend {
+    status: 'insufficient' | 'normal' | 'slower';
+    /** Which measurement is compared: the average of the position curve, or sequential read when a run has no curve. */
+    metric: 'curve' | 'sequential';
+    /** The drive's usual speed, bytes/second (median of earlier runs). */
+    baselineBps: number | null;
+    /** Average of the latest runs compared against it, bytes/second. */
+    recentBps: number | null;
+    /** How far below the usual speed the latest runs are, in percent (negative when faster). */
+    dropPercent: number | null;
+    /** Completed runs still needed before the trend can be judged. */
+    runsNeeded: number;
+    /** Percentage drop on consecutive runs that counts as slower. */
+    thresholdPercent: number;
+}
 export const CHANNEL_TYPES = ['webhook', 'slack', 'discord', 'ntfy', 'gotify'] as const;
 export type ChannelType = typeof CHANNEL_TYPES[number];
 

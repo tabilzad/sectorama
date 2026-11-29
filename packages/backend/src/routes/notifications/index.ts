@@ -22,7 +22,7 @@ import type {
 } from '@sectorama/shared';
 
 /** Alert families a new channel is subscribed to out of the box: every health signal, no reports. */
-const DEFAULT_SUBSCRIPTIONS: AlertType[] = ['smart_error', 'smart_attribute', 'temperature', 'drive_missing'];
+const DEFAULT_SUBSCRIPTIONS: AlertType[] = ['smart_error', 'smart_attribute', 'temperature', 'drive_missing', 'benchmark_regression'];
 
 interface IdParams      { id: number }
 interface DriveIdParams { driveId: number }
