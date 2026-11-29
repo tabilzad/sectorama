@@ -11,6 +11,7 @@ import {
 } from '../../services/benchmarkEngine.js';
 import { getActiveBenchmark } from '../../services/benchmarkLock.js';
 import { speedTrend } from '../../services/benchmarkTrend.js';
+import { importDriveRuns } from '../../services/benchmarkResults.js';
 import { getRuntimeSettings } from '../../services/settingsService.js';
 import {
   driveIdParams, runParams, numPoints, dashboardPreset, positiveInt, nullableShortText, timeBound,
@@ -299,6 +300,8 @@ export async function driveRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
       const driveRow = await getDb().query.drives.findFirst({ where: eq(drives.driveId, req.params.driveId) });
       if (!driveRow) return reply.status(404).send({ error: 'Drive not found' });
+      // Runs from before SQLite held results count too: import any still pending.
+      await importDriveRuns(driveRow.driveId);
       return reply.send(speedTrend(driveRow.driveId));
     },
   );

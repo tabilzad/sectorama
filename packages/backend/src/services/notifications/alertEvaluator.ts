@@ -83,7 +83,8 @@ export function evaluateAlerts(
       // First reading for this drive, or first since the counter was recorded:
       // a non-zero value is worth one notice even without a baseline.
       fire('smart_attribute', `${label}: ${current} (no earlier reading to compare against).`, {
-        attribute: label, value: current, previousValue: 0,
+        // No previous value: there was no earlier reading, and "0 → 8" would claim one.
+        attribute: label, value: current,
       });
     } else if (current > previous) {
       fire('smart_attribute', `${label} increased from ${previous} to ${current}.`, {

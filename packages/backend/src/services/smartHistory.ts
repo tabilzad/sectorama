@@ -174,6 +174,17 @@ export function recordSmartReading(driveId: number, reading: SmartReading): void
   if (Number.isNaN(ts)) throw new Error(`Invalid SMART reading timestamp: ${JSON.stringify(reading.timestamp)}`);
 
   const s = statements();
+  try {
+    writeReading(s, driveId, ts, reading);
+  } catch (err) {
+    // Keys created inside the rolled-back transaction were cached but no longer
+    // exist; using them would fail every later write, or label another series.
+    attrKeyCache = new Map();
+    throw err;
+  }
+}
+
+function writeReading(s: Statements, driveId: number, ts: number, reading: SmartReading): void {
   s.db.transaction(() => {
     s.insertReading.run(
       driveId, ts,
@@ -263,7 +274,11 @@ export function earliestSmartValue(driveId: number, attrName: string): number | 
     const ts = s.earliestAttr.get(driveId, key)?.ts;
     if (ts !== undefined && (first === null || ts < first)) first = ts;
   }
-  return first;
+  if (first === null) return null;
+  // Pruning keeps the attribute row in effect at the cutoff, which can be older
+  // than every poll still stored. The value is first shown at the first poll.
+  const firstPoll = earliestSmartReading(driveId);
+  return firstPoll === null ? null : Math.max(first, firstPoll);
 }
 
 /** getSmartHistory between two instants in Unix ms (start inclusive, stop exclusive). */

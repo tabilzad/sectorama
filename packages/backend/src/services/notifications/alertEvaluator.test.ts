@@ -54,6 +54,9 @@ describe('evaluateAlerts — growth counters', () => {
     const first = evaluateAlerts(DRIVE, reading({ uncorrectableErrors: 2 }), undefined, 50);
     assert.deepEqual(types(first), ['smart_attribute']);
     assert.match(first[0].message, /no earlier reading/);
+    // No previous value, so channels show "2" rather than a made-up "0 → 2".
+    assert.equal(first[0].previousValue, undefined);
+    assert.equal(first[0].value, 2);
     assert.deepEqual(types(evaluateAlerts(DRIVE, reading(), undefined, 50)), []);
   });
 

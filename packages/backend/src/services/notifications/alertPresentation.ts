@@ -157,7 +157,8 @@ export async function postJson(
  */
 export function describeFetchError(err: unknown): string {
   if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-    return `no answer within ${Math.round(sendOptions.timeoutMs / 1000)} s`;
+    const ms = sendOptions.timeoutMs;
+    return `no answer within ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`}`;
   }
   const cause = err instanceof Error ? (err as Error & { cause?: unknown }).cause : undefined;
   const code  = cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : '';

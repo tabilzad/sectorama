@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import type { SmartReading } from '@sectorama/shared';
 import { getDb, getSqlite, initDb } from '../db/index.js';
 import { scanDisks, registerDrives } from './diskDiscovery.js';
-import { recordSmartReading, type SmartHistoryPoint } from './smartHistory.js';
+import { pruneSmartHistory, recordSmartReading, type SmartHistoryPoint } from './smartHistory.js';
 import type { InfluxSmartHistory } from './smartHistoryInflux.js';
 import {
   firstSmartReading, readSmartHistory, summarise, windowFor, POINT_BUDGET, type DriveRef, type ReadDeps,
@@ -245,5 +245,17 @@ describe('windowFor', () => {
     assert.ok(Math.ceil((365 * DAY) / every) <= POINT_BUDGET - 1);
     const fortyDays = windowFor(NOW - 40 * DAY, NOW);
     assert.ok(Math.floor((40 * DAY) / fortyDays) + 1 <= POINT_BUDGET);
+  });
+});
+
+describe('history start after a clean-up', () => {
+  it('is the first poll still stored, not the older attribute row kept for carry-forward', async () => {
+    const wear = { attrId: 177, name: 'Wear_Leveling_Count', value: 99, worst: 99, threshold: 0, rawValue: 3, failing: false };
+    // The attribute never changes, so its only row is from the first poll, 10 days ago.
+    for (let d = 10; d >= 1; d--) recordSmartReading(drive.driveId, { ...reading(NOW - d * DAY, 35), attributes: [wear] });
+    await pruneSmartHistory(5, NOW);
+    const { influx } = fakeInflux();
+    const first = await firstSmartReading(drive, 'Wear_Leveling_Count', deps(influx));
+    assert.equal(first, NOW - 5 * DAY);
   });
 });

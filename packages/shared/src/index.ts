@@ -262,6 +262,8 @@ export interface SpeedTrend {
     runsNeeded: number;
     /** Percentage drop on consecutive runs that counts as slower. */
     thresholdPercent: number;
+    /** Enabled notification channels subscribed to slowdown alerts; 0 means nobody would be told. */
+    alertChannels: number;
 }
 export const CHANNEL_TYPES = ['webhook', 'slack', 'discord', 'ntfy', 'gotify'] as const;
 export type ChannelType = typeof CHANNEL_TYPES[number];

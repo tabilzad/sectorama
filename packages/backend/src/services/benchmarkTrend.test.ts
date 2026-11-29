@@ -53,11 +53,25 @@ describe('assess', () => {
     assert.equal(points.at(-1)!.baseline, 180 * MB);   // still the speed from before the slowdown
   });
 
-  it('ends a slowdown when a run is back near the usual speed, and says so once', () => {
-    const points = assess([180, 182, 179, 181, 180, 140, 138, 139, 176, 180].map(s => s * MB));
-    assert.deepEqual(points.slice(-5).map(p => p.status), ['normal', 'slower', 'slower', 'normal', 'normal']);
-    assert.deepEqual(points.map(p => p.recovered).filter(Boolean).length, 1);
+  it('ends a slowdown after two runs in a row are back near the usual speed, and says so once', () => {
+    const points = assess([180, 182, 179, 181, 180, 140, 138, 139, 176, 180, 179].map(s => s * MB));
+    assert.deepEqual(points.slice(-6).map(p => p.status), ['normal', 'slower', 'slower', 'slower', 'normal', 'normal']);
+    assert.equal(points.map(p => p.recovered).filter(Boolean).length, 1);
     assert.equal(points.at(-2)!.recovered, true);
+  });
+
+  it('does not end a slowdown on one good run in the middle of it', () => {
+    const points = assess([180, 182, 179, 181, 180, 140, 138, 176, 137, 136].map(s => s * MB));
+    assert.ok(points.slice(-4).every(p => p.status === 'slower'));
+    assert.ok(!points.some(p => p.recovered));
+  });
+
+  it("never lets a slowdown's runs become the usual speed, so a second slowdown is caught", () => {
+    // Slow, recovered for two runs, then slow again: the usual speed must still be about 180.
+    const points = assess([180, 182, 179, 181, 180, 140, 138, 178, 181, 141, 139].map(s => s * MB));
+    assert.equal(points.at(-3)!.recovered, true);
+    assert.equal(points.at(-1)!.status, 'slower');
+    assert.ok(points.at(-1)!.baseline! >= 178 * MB, `baseline ${points.at(-1)!.baseline! / MB}`);
   });
 });
 
@@ -84,14 +98,20 @@ describe('summarise', () => {
 let drive: { driveId: number; serialNumber: string; model: string };
 
 /** A completed run whose curve averages `mbps`. */
-async function run(mbps: number, opts: { curve?: boolean; status?: string } = {}): Promise<number> {
+/**
+ * A completed run. By default it has only a curve averaging `mbps`; `seq` adds
+ * a seq_1m_qd1 profile result, and `curve: false` leaves the curve out.
+ */
+async function run(mbps: number, opts: { curve?: boolean; seq?: number; status?: string } = {}): Promise<number> {
   const runId = await createRun(drive.driveId, 3, 'scheduled');
   getSqlite().prepare('UPDATE benchmark_runs SET status = ? WHERE run_id = ?').run(opts.status ?? 'completed', runId);
-  if (opts.curve === false) {
+  const seq = opts.seq ?? (opts.curve === false ? mbps : undefined);
+  if (seq !== undefined) {
     storeProfileResults(runId, [{
-      profile: 'seq_1m_qd1', bwBps: mbps * MB, iops: 1, latMeanNs: 1, latP50Ns: 1, latP95Ns: 1, latP99Ns: 1, latP999Ns: 1,
+      profile: 'seq_1m_qd1', bwBps: seq * MB, iops: 1, latMeanNs: 1, latP50Ns: 1, latP95Ns: 1, latP99Ns: 1, latP999Ns: 1,
     }]);
-  } else {
+  }
+  if (opts.curve !== false) {
     // Outer tracks faster than inner ones, averaging mbps.
     storeCurvePoints(runId, [1.2, 1.0, 0.8].map((f, i) => ({ position: i * 1e9, speedBps: mbps * f * MB })));
   }
@@ -129,10 +149,24 @@ describe('trendAlert', () => {
   it('says when the drive is back to its usual speed', async () => {
     for (const s of [180, 182, 179, 181, 180, 140, 138]) await run(s);
     await run(178);
+    assert.equal(trendAlert(drive), null);   // one good run is not a recovery yet
+    await run(181);
     const alert = trendAlert(drive)!;
     assert.equal(alert.type, 'benchmark_recovered');
     assert.equal(parentAlertType(alert.type), 'benchmark_regression');   // goes wherever the slowdown went
-    assert.match(alert.message, /usual speed again \(178 MB\/s, usual 180 MB\/s\)/);
+    assert.match(alert.message, /usual speed again \(181 MB\/s, usual 180 MB\/s\)/);
+  });
+
+  it('prefers the sequential read profile, so a slow first curve sample (disk spin-up) does not count', async () => {
+    // The curve average halves on the last two runs (a sleeping disk spinning up
+    // inside the first sample), while the 30-second profile stays steady.
+    for (const s of [180, 182, 179, 181, 180]) await run(s, { seq: 200 });
+    await run(90, { seq: 199 });
+    await run(90, { seq: 201 });
+    assert.equal(trendAlert(drive), null);
+    const trend = speedTrend(drive.driveId);
+    assert.equal(trend.metric, 'sequential');
+    assert.equal(trend.status, 'normal');
   });
 
   it('uses the sequential read result for runs without a curve', async () => {
@@ -155,5 +189,24 @@ describe('trendAlert', () => {
     for (const s of [180, 182, 179, 181, 180, 140, 138, 137, 139]) await run(s);
     assert.equal(trendAlert(drive), null);
     assert.equal(currentSlowdownAlert(drive)?.type, 'benchmark_regression');
+  });
+});
+
+describe('alert channels for slowdowns', () => {
+  it('says whether any enabled channel would be told', async () => {
+    getSqlite().exec('DELETE FROM notification_channels;');
+    assert.equal(speedTrend(drive.driveId).alertChannels, 0);
+
+    const db = getSqlite();
+    const add = (enabled: number) => Number(db.prepare(
+      "INSERT INTO notification_channels (name, type, config, enabled, created_at) VALUES ('c', 'webhook', '{}', ?, 'now')",
+    ).run(enabled).lastInsertRowid);
+    const on = add(1), off = add(0);
+    db.prepare("INSERT INTO notification_subscriptions (channel_id, alert_type) VALUES (?, 'benchmark_regression')").run(off);
+    db.prepare("INSERT INTO notification_subscriptions (channel_id, alert_type) VALUES (?, 'smart_error')").run(on);
+    assert.equal(speedTrend(drive.driveId).alertChannels, 0);   // disabled, or not subscribed
+
+    db.prepare("INSERT INTO notification_subscriptions (channel_id, alert_type) VALUES (?, 'benchmark_regression')").run(on);
+    assert.equal(speedTrend(drive.driveId).alertChannels, 1);
   });
 });

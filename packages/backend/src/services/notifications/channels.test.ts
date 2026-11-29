@@ -190,7 +190,7 @@ describe('failed deliveries', () => {
     reply = 'hang';
     try {
       const started = Date.now();
-      await assert.rejects(channel('ntfy', { serverUrl: base, topic: 't' }).send(alert()), /timeout|aborted/i);
+      await assert.rejects(channel('ntfy', { serverUrl: base, topic: 't' }).send(alert()), /ntfy POST failed: no answer within 200 ms/);
       assert.ok(Date.now() - started < 5_000);
     } finally {
       sendOptions.timeoutMs = saved;
@@ -213,5 +213,46 @@ describe('Test button samples', () => {
   it('carry test: true to webhook receivers', async () => {
     await channel('webhook', { url: `${base}/hook`, auth: { type: 'none' } }).send(alert({ test: true }));
     assert.equal(only().body.test, true);
+  });
+});
+
+describe('delivery safety', () => {
+  it('reports a redirect as a failure instead of following it as a GET', async () => {
+    reply = { status: 301, body: '' };
+    const redirecting = createServer((req, res) => {
+      req.resume();
+      res.writeHead(301, { Location: 'https://ntfy.example.org/' });
+      res.end();
+    });
+    await new Promise<void>(resolve => redirecting.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(redirecting.address() as AddressInfo).port}`;
+    try {
+      const err = await channel('ntfy', { serverUrl: url, topic: 't' }).send(alert()).then(() => null, (e: Error) => e);
+      assert.ok(err, 'a redirect must not count as delivered');
+      assert.ok(err!.message.includes('redirected (301) to https://ntfy.example.org/'), err!.message);
+    } finally {
+      redirecting.closeAllConnections();
+      redirecting.close();
+    }
+  });
+
+  it('names the cause when a server cannot be reached, without the URL credentials', async () => {
+    const err = await channel('webhook', { url: 'http://user:secret@127.0.0.1:9/hook', auth: { type: 'none' } })
+      .send(alert()).then(() => null, (e: Error) => e);
+    assert.ok(err);
+    assert.ok(!err!.message.includes('secret'), err!.message);
+    assert.ok(err!.message.startsWith('Webhook POST failed: '), err!.message);
+  });
+
+  it('explains a refused connection', async () => {
+    // A port that was free a moment ago refuses connections.
+    const probe = createServer();
+    await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
+    const port = (probe.address() as AddressInfo).port;
+    await new Promise<void>(resolve => probe.close(() => resolve()));
+
+    const err = await channel('ntfy', { serverUrl: `http://127.0.0.1:${port}`, topic: 't' })
+      .send(alert()).then(() => null, (e: Error) => e);
+    assert.ok(err!.message.includes('ECONNREFUSED'), err!.message);
   });
 });

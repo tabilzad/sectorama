@@ -303,3 +303,28 @@ describe('benchmark speed trend', () => {
     assert.equal(res.statusCode, 404);
   });
 });
+
+describe('channel URLs and types', () => {
+  it('rejects credentials inside a channel URL', async () => {
+    const res = await call('POST', '/api/v1/notifications/channels', {
+      name: 'x', type: 'ntfy', config: { serverUrl: 'https://user:pass@ntfy.example.com', topic: 't' },
+    });
+    assert.equal(res.statusCode, 400);
+    assert.ok((body(res).error ?? '').includes('not in the URL'));
+  });
+
+  it("refuses to change a channel's type, even between types with the same settings", async () => {
+    const created = await call('POST', '/api/v1/notifications/channels', {
+      name: 'x', type: 'slack', config: { webhookUrl: 'http://127.0.0.1:9/slack' },
+    });
+    assert.equal(created.statusCode, 201);
+    const id = (JSON.parse(created.body) as { id: number }).id;
+    const res = await call('PUT', `/api/v1/notifications/channels/${id}`, {
+      type: 'discord', config: { webhookUrl: 'http://127.0.0.1:9/api/webhooks/1/abc' },
+    });
+    assert.equal(res.statusCode, 400);
+    assert.ok((body(res).error ?? '').includes('cannot be changed'));
+    const same = await call('PUT', `/api/v1/notifications/channels/${id}`, { type: 'slack', name: 'renamed' });
+    assert.equal(same.statusCode, 200);
+  });
+});
