@@ -55,7 +55,7 @@
   poll from the local database; 30 days, 90 days, 1 year and All are read from InfluxDB and averaged into about
   500 points per chart, with each window's peak kept so short spikes stay visible
 - **Benchmark schedules** — cron-based per-drive or global schedules
-- **Notifications** — alert channels (Webhook, Slack) with per-alert-type subscriptions; transition-only firing (once on
+- **Notifications** — alert channels (Discord, ntfy, Gotify, Slack, Webhook) with per-alert-type subscriptions; transition-only firing (once on
   condition onset, silent until it clears and re-triggers); per-drive temperature threshold overrides
 - **Live feed** — WebSocket push for real-time benchmark progress and health alerts
 - **Dark UI** — React + Tailwind dashboard; fully responsive
@@ -283,13 +283,20 @@ does not swallow a transition-only alert.
 
 ### Channel types
 
-| Type      | Config fields                                     |
-|-----------|---------------------------------------------------|
-| `webhook` | URL + optional auth (None / Basic / Bearer token) |
-| `slack`   | Slack Incoming Webhook URL (Block Kit formatting) |
+| Type      | Config fields                                                       | Delivered as |
+|-----------|---------------------------------------------------------------------|--------------|
+| `discord` | Channel webhook URL (Server Settings → Integrations → Webhooks)     | A colour-coded embed: red for critical, amber for warnings, green for recoveries |
+| `ntfy`    | Server URL (`https://ntfy.sh` or self-hosted), topic, optional access token | A push notification; critical alerts are sent at urgent priority, which breaks through Do Not Disturb |
+| `gotify`  | Server URL and an application token (Apps → Create Application)     | A markdown message; critical alerts at priority 8, which pops up on Android |
+| `slack`   | Slack Incoming Webhook URL                                          | Block Kit message |
+| `webhook` | URL + optional auth (None / Basic / Bearer token)                   | The alert object as JSON, for Home Assistant, n8n or your own scripts |
+
+Every channel is told how severe an alert is: failures and missing drives are critical, temperature and attribute
+warnings are warnings, recoveries and benchmark reports arrive quietly. A channel that does not answer within 15 s
+counts as a failed delivery and is retried.
 
 Channels are managed from the **Notifications** page in the UI. Each channel can subscribe to any combination of alert
-types. A test payload can be sent from the UI at any time.
+types. **Test** sends a sample alert, titled as a test (webhooks receive it with `"test": true`).
 
 ### Temperature thresholds
 
@@ -299,11 +306,13 @@ pinnable with `TEMPERATURE_ALERT_THRESHOLD_CELSIUS`). Individual drives can over
 
 ### Adding a new channel type
 
-1. Create `packages/backend/src/services/notifications/channels/MyChannel.ts` implementing `INotificationChannel`
+1. Create `packages/backend/src/services/notifications/channels/MyChannel.ts` implementing `INotificationChannel`.
+   Use `presentAlert` / `presentBenchmark` from `alertPresentation.ts` for the title, severity and details, and
+   `postJson` to send, so the wording and the timeout match the other channels
 2. Add a `case 'mytype'` to `channelFactory.ts`
-3. Add the new `ChannelType` to `@sectorama/shared`
-
-No other files need to change.
+3. Add the new `ChannelType` and its config interface to `@sectorama/shared`
+4. Validate the config in `validateChannelConfig` (`routes/notifications/index.ts`) and add its fields to
+   `ChannelFormModal.tsx`
 
 ---
 

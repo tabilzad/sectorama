@@ -238,7 +238,7 @@ export const ALERT_TYPES = ['smart_error', 'smart_attribute', 'temperature', 'dr
 export type AlertType = typeof ALERT_TYPES[number];
 /** Superset of AlertType — includes derived events that share a parent subscription. */
 export type AlertEventType = AlertType | 'temperature_recovery' | 'drive_returned';
-export const CHANNEL_TYPES = ['webhook', 'slack'] as const;
+export const CHANNEL_TYPES = ['webhook', 'slack', 'discord', 'ntfy', 'gotify'] as const;
 export type ChannelType = typeof CHANNEL_TYPES[number];
 
 export interface WebhookChannelConfig {
@@ -253,11 +253,37 @@ export interface SlackChannelConfig {
     webhookUrl: string;
 }
 
+export interface DiscordChannelConfig {
+    /** Channel webhook: Server Settings → Integrations → Webhooks. */
+    webhookUrl: string;
+}
+
+export interface NtfyChannelConfig {
+    /** https://ntfy.sh or a self-hosted server. */
+    serverUrl: string;
+    topic: string;
+    /** Access token, for protected topics only. */
+    token?: string;
+}
+
+export interface GotifyChannelConfig {
+    serverUrl: string;
+    /** Application token: Gotify → Apps → Create Application. */
+    token: string;
+}
+
+export type ChannelConfig =
+    | WebhookChannelConfig
+    | SlackChannelConfig
+    | DiscordChannelConfig
+    | NtfyChannelConfig
+    | GotifyChannelConfig;
+
 export interface NotificationChannel {
     id: number;
     name: string;
     type: ChannelType;
-    config: WebhookChannelConfig | SlackChannelConfig;
+    config: ChannelConfig;
     enabled: boolean;
     createdAt: string;
 }
@@ -293,6 +319,8 @@ export interface Alert {
     /** smart_attribute alerts: the value seen at the previous poll. */
     previousValue?: number;
     timestamp: string;
+    /** Set on the sample alert sent by a channel's Test button, so receivers can tell it from a real one. */
+    test?: true;
 }
 
 export type AlertDeliveryStatus = 'pending' | 'sent' | 'failed';

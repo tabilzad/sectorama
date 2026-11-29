@@ -247,3 +247,39 @@ describe('error handler', () => {
     assert.match(body(res).error ?? '', /must be integer/);
   });
 });
+
+describe('notification channel settings', () => {
+  const create = (type: string, config: unknown) =>
+    call('POST', '/api/v1/notifications/channels', { name: 'x', type, config });
+
+  // Unroutable on purpose: a new channel is notified of current problems right away,
+  // and a test must never reach a real service.
+  it('accepts Discord, ntfy (with and without a token) and Gotify', async () => {
+    for (const [type, config] of [
+      ['discord', { webhookUrl: 'http://127.0.0.1:9/api/webhooks/1/abc' }],
+      ['ntfy',    { serverUrl: 'http://127.0.0.1:9', topic: 'nas-alerts_01' }],
+      ['ntfy',    { serverUrl: 'http://127.0.0.1:9/ntfy', topic: 'nas', token: 'tk_abc' }],
+      ['gotify',  { serverUrl: 'http://127.0.0.1:9/gotify', token: 'AbCdEf' }],
+    ] as const) {
+      const res = await create(type, config);
+      assert.equal(res.statusCode, 201, `${type}: ${res.body}`);
+    }
+  });
+
+  it('rejects an ntfy topic ntfy would refuse', async () => {
+    const res = await create('ntfy', { serverUrl: 'https://ntfy.sh', topic: 'my topic/../x' });
+    assert.equal(res.statusCode, 400);
+    assert.match(body(res).error ?? '', /topic/);
+  });
+
+  it('rejects a Gotify channel without an application token', async () => {
+    const res = await create('gotify', { serverUrl: 'https://gotify.example.com' });
+    assert.equal(res.statusCode, 400);
+    assert.match(body(res).error ?? '', /token/);
+  });
+
+  it('rejects a Discord webhook URL that is not http(s)', async () => {
+    const res = await create('discord', { webhookUrl: 'javascript:alert(1)' });
+    assert.equal(res.statusCode, 400);
+  });
+});

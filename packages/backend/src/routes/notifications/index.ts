@@ -30,6 +30,9 @@ interface DriveIdParams { driveId: number }
 const MAX_URL_LENGTH    = 2048;
 const MAX_SECRET_LENGTH = 1024;
 
+/** Topic names ntfy accepts. */
+const NTFY_TOPIC = /^[-_A-Za-z0-9]{1,64}$/;
+
 /** True for a well-formed http(s) URL of sane length. */
 function isHttpUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_URL_LENGTH) return false;
@@ -71,6 +74,19 @@ function validateChannelConfig(type: ChannelType, cfg: unknown): string | null {
     }
   } else if (type === 'slack') {
     if (!isHttpUrl(obj['webhookUrl'])) return 'Slack config requires a valid http(s) webhookUrl';
+  } else if (type === 'discord') {
+    if (!isHttpUrl(obj['webhookUrl'])) return 'Discord config requires a valid http(s) webhookUrl';
+  } else if (type === 'ntfy') {
+    if (!isHttpUrl(obj['serverUrl'])) return 'ntfy config requires a valid http(s) serverUrl';
+    if (typeof obj['topic'] !== 'string' || !NTFY_TOPIC.test(obj['topic'])) {
+      return 'ntfy topic must be 1-64 letters, digits, - or _';
+    }
+    if (obj['token'] !== undefined && obj['token'] !== '' && !isNonEmptyString(obj['token'], MAX_SECRET_LENGTH)) {
+      return 'ntfy token must be a string';
+    }
+  } else if (type === 'gotify') {
+    if (!isHttpUrl(obj['serverUrl'])) return 'Gotify config requires a valid http(s) serverUrl';
+    if (!isNonEmptyString(obj['token'], MAX_SECRET_LENGTH)) return 'Gotify config requires an application token';
   }
   return null;
 }
@@ -221,6 +237,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
         driveModel:  'Test Drive (Sample Alert)',
         message:     'This is a test notification from Sectorama. If you see this, the channel is configured correctly.',
         timestamp:   new Date().toISOString(),
+        test:        true,
       };
 
       try {
