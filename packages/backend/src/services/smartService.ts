@@ -10,6 +10,7 @@ import { config } from '../config.js';
 import { evaluateAndNotify } from './notifications/notificationService.js';
 import { deriveHealth } from '@sectorama/shared';
 import { mapWithConcurrency } from '../utils/concurrency.js';
+import { createFailureLog } from '../utils/failureLog.js';
 import { getSmartPollingSettings } from './settingsService.js';
 import { recordSmartReading } from './smartHistory.js';
 import type { SmartReading, SmartAttribute, SmartUpdatedEvent } from '@sectorama/shared';
@@ -339,11 +340,12 @@ function smartCacheRowToReading(row: SmartCacheRow): SmartReading {
 }
 
 /**
- * Stage 4: Mirror a reading to InfluxDB (scheduled polls only). The history the
- * app itself reads is the SQLite copy written by recordSmartReading.
+ * Stage 4: Mirror a reading to InfluxDB (scheduled polls only, best effort: see
+ * mirrorSmartToInflux). The history the app itself reads is the SQLite copy
+ * written by recordSmartReading. Resolves to false when the reading holds no
+ * value, so there was nothing to send.
  */
-async function writeSmartToInflux(driveRow: DriveRow, reading: SmartReading): Promise<void> {
-  const writeApi = getWriteApi();
+async function writeSmartToInflux(driveRow: DriveRow, reading: SmartReading): Promise<boolean> {
   const ts = new Date(reading.timestamp).getTime();
 
   const healthPoint = new Point('smart_readings')
@@ -360,6 +362,12 @@ async function writeSmartToInflux(driveRow: DriveRow, reading: SmartReading): Pr
   if (reading.pendingSectors     !== null) healthPoint.intField('pending_sectors',       reading.pendingSectors);
   if (reading.uncorrectableErrors !== null) healthPoint.intField('uncorrectable_errors', reading.uncorrectableErrors);
   if (reading.healthPassed       !== null) healthPoint.booleanField('health_passed',     reading.healthPassed);
+
+  // A point without fields is dropped by the client, and flushing an empty
+  // buffer resolves without contacting InfluxDB: that is not a successful write.
+  if (Object.keys(healthPoint.fields).length === 0 && reading.attributes.length === 0) return false;
+
+  const writeApi = getWriteApi();
   writeApi.writePoint(healthPoint);
 
   for (const attr of reading.attributes) {
@@ -377,6 +385,49 @@ async function writeSmartToInflux(driveRow: DriveRow, reading: SmartReading): Pr
   }
 
   await writeApi.flush();
+  return true;
+}
+
+// ─── InfluxDB mirror ──────────────────────────────────────────────────────────
+// A scheduled poll never waits for the InfluxDB copy. The cache, the SQLite
+// history, alerting and the live feed are done by the time it starts, so an
+// unreachable server, a rejected token or no InfluxDB at all only costs the
+// copy, never the poll or the dashboard update.
+
+/** Copies one reading to InfluxDB. Resolves to false when there was nothing to send. */
+export type SmartInfluxWriter = (driveRow: DriveRow, reading: SmartReading) => Promise<boolean>;
+
+const INFLUX_FAILURE_LOG_INTERVAL_MS = 10 * 60_000;
+
+let influxWriter: SmartInfluxWriter = writeSmartToInflux;
+
+// While InfluxDB is down every drive fails on every poll: log the first
+// failure, then at most one summary per interval, then the recovery.
+const influxFailureLog = createFailureLog({
+  what:       '[smartService] copying SMART readings to InfluxDB',
+  intervalMs: INFLUX_FAILURE_LOG_INTERVAL_MS,
+});
+
+/**
+ * Replace the function that copies readings to InfluxDB and return the one it
+ * replaces. Used by tests: the real client retries failed writes on timers that
+ * would keep a test process alive for minutes.
+ */
+export function setSmartInfluxWriter(writer: SmartInfluxWriter): SmartInfluxWriter {
+  const previous = influxWriter;
+  influxWriter   = writer;
+  return previous;
+}
+
+/** Start copying a reading to InfluxDB without waiting for it. Never throws and never rejects. */
+function mirrorSmartToInflux(driveRow: DriveRow, reading: SmartReading): void {
+  // The async wrapper turns a writer that throws synchronously into a rejection as well.
+  (async () => influxWriter(driveRow, reading))()
+    .then(
+      wrote => { if (wrote) influxFailureLog.succeeded(); },
+      err   => influxFailureLog.failed(err),
+    )
+    .catch(() => { /* logging failed; there is nowhere left to report it */ });
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -435,7 +486,8 @@ export async function getAllCachedSmartEvents(): Promise<SmartUpdatedEvent[]> {
 }
 
 /**
- * Full scheduled poll for one drive: read → cache → history → InfluxDB → broadcast.
+ * Full scheduled poll for one drive: read → cache → history → broadcast, then a
+ * copy to InfluxDB that the poll does not wait for and that cannot fail it.
  * Only call this from the scheduler. This is the sole writer of SMART history.
  * Resolves to null when the drive is unknown or was skipped because it is in standby;
  * a skipped drive keeps its cached reading and gets no history point for this tick.
@@ -453,12 +505,12 @@ export async function scheduledSmartPoll(
   await evaluateAndNotify(driveId, reading);   // reads old cache before update
   await updateSmartCache(driveId, reading);
   recordSmartReading(driveId, reading);        // SQLite history, before anything that can fail remotely
-  await writeSmartToInflux(driveRow, reading);
 
   const health = deriveHealth(reading);
   // Broadcast the full reading so connected clients can update without an extra HTTP round-trip
   broadcast({ type: 'smart_updated', driveId, health, temperature: reading.temperature, reading });
 
+  mirrorSmartToInflux(driveRow, reading);      // not awaited: InfluxDB must not delay or fail the poll
   return reading;
 }
 
