@@ -9,6 +9,17 @@ declare const self: ServiceWorkerGlobalScope & {
 clientsClaim();
 precacheAndRoute(self.__WB_MANIFEST);
 
+// With registerType 'prompt', an updated worker installs and then waits. The
+// update banner's Reload button calls updateServiceWorker(), which only posts
+// { type: 'SKIP_WAITING' } to the waiting worker; the page reloads once the
+// new worker takes control. generateSW would add this listener for us, but
+// with injectManifest it has to live here: without it Reload does nothing and
+// the precached start page keeps loading the old version until every tab is
+// closed.
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') void self.skipWaiting();
+});
+
 self.addEventListener('push', (event) => {
   const data = event.data?.json() as { title?: string; body?: string; url?: string; tag?: string } | undefined ?? {};
   event.waitUntil(

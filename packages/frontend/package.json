@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
+    "test": "node --experimental-strip-types --test \"src/**/*.test.ts\"",
     "pwa:icons": "pwa-assets-generator --preset minimal-2023 public/favicon.svg"
   },
   "dependencies": {
