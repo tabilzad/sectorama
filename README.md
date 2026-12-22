@@ -181,7 +181,7 @@ npm test            # backend unit + API validation tests
 | Variable                              | Default                 | Description                                                       |
 |---------------------------------------|-------------------------|-------------------------------------------------------------------|
 | `PORT`                                | `8888`                  | HTTP port the backend listens on                                  |
-| `SQLITE_PATH`                         | `./sectorama.db`        | Path to the SQLite database file                                  |
+| `SQLITE_PATH`                         | `/data/sectorama.db`    | Path to the SQLite database file; `./sectorama.db` outside Docker |
 | `INFLUXDB_URL`                        | `http://localhost:8086` | InfluxDB v2 base URL                                              |
 | `INFLUXDB_TOKEN`                      | _(required)_            | InfluxDB API token                                                |
 | `INFLUXDB_ORG`                        | `sectorama`             | InfluxDB organisation                                             |
@@ -196,6 +196,10 @@ npm test            # backend unit + API validation tests
 | `SMART_HISTORY_RETENTION_DAYS`        | _(unset)_               | Pins the days of detailed SMART history kept locally; `0` keeps everything |
 | `BENCHMARK_NUM_POINTS`                | _(unset)_               | Pins the default number of positions sampled per run              |
 | `TEMPERATURE_ALERT_THRESHOLD_CELSIUS` | _(unset)_               | Pins the default temperature alert threshold                      |
+
+The Docker image keeps its database in `/data`. Map that folder to a named volume or a host folder (the compose
+files already do) so drives, benchmark and SMART history, schedules, alert channels and settings survive when the
+container is recreated, for example on an image update.
 
 ---
 
