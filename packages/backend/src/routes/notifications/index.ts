@@ -9,6 +9,7 @@ import {
 } from '../../db/schema.js';
 import { rowToChannel, rowToSub } from '../../db/mappers.js';
 import { createChannel } from '../../services/notifications/channelFactory.js';
+import { redactChannel, restoreSecrets } from '../../services/notifications/channelSecrets.js';
 import { evaluateAndNotifyNewChannel, getAlertHistory } from '../../services/notifications/notificationService.js';
 import {
   idParams, driveIdParams, positiveInt, shortText, alertType, channelType, celsius, nullableCelsius,
@@ -19,6 +20,7 @@ import type {
   AlertType,
   Alert,
   AlertHistoryEntry,
+  NotificationChannel,
 } from '@sectorama/shared';
 
 /** Alert families a new channel is subscribed to out of the box: every health signal, no reports. */
@@ -109,6 +111,11 @@ function validateChannelConfig(type: ChannelType, cfg: unknown): string | null {
   return null;
 }
 
+/** A stored channel as the API returns it: secrets masked (see channelSecrets.ts). */
+function toResponse(row: typeof notificationChannels.$inferSelect): NotificationChannel {
+  return redactChannel(rowToChannel(row));
+}
+
 export async function notificationRoutes(app: FastifyInstance): Promise<void> {
 
   // ── Channels ──────────────────────────────────────────────────────────────
@@ -117,7 +124,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/v1/notifications/channels', async (_req, reply) => {
     const db   = getDb();
     const rows = await db.select().from(notificationChannels);
-    return reply.send(rows.map(rowToChannel));
+    return reply.send(rows.map(toResponse));
   });
 
   // POST /api/v1/notifications/channels
@@ -138,6 +145,12 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
     },
     async (req, reply) => {
       const { name, type, config: cfg } = req.body;
+
+      // Nothing is saved yet, so a masked value (copied from another channel) has nothing to keep.
+      const masked = restoreSecrets(type, cfg, null);
+      if ('error' in masked) {
+        return reply.status(400).send({ error: masked.error });
+      }
 
       const configError = validateChannelConfig(type, cfg);
       if (configError) {
@@ -172,7 +185,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
         console.error('[notifications] Initial channel evaluation failed:', err),
       );
 
-      return reply.status(201).send(rowToChannel(row!));
+      return reply.status(201).send(toResponse(row!));
     },
   );
 
@@ -214,8 +227,17 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
         });
       }
 
-      if (req.body.config !== undefined) {
-        const configError = validateChannelConfig(existing.type as ChannelType, req.body.config);
+      // The form sends back the masked config it was shown; secrets left as
+      // they were shown keep their saved values.
+      let config = req.body.config;
+      if (config !== undefined) {
+        const restored = restoreSecrets(existing.type as ChannelType, config, JSON.parse(existing.config));
+        if ('error' in restored) {
+          return reply.status(400).send({ error: restored.error });
+        }
+        config = restored.config;
+
+        const configError = validateChannelConfig(existing.type as ChannelType, config);
         if (configError) {
           return reply.status(400).send({ error: configError });
         }
@@ -223,7 +245,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
 
       const updates: Partial<typeof notificationChannels.$inferInsert> = {};
       if (req.body.name    !== undefined) updates.name    = req.body.name;
-      if (req.body.config  !== undefined) updates.config  = JSON.stringify(req.body.config);
+      if (config           !== undefined) updates.config  = JSON.stringify(config);
       if (req.body.enabled !== undefined) updates.enabled = req.body.enabled;
 
       if (Object.keys(updates).length > 0) {
@@ -232,7 +254,7 @@ export async function notificationRoutes(app: FastifyInstance): Promise<void> {
       const updated = await db.query.notificationChannels.findFirst({
         where: eq(notificationChannels.id, id),
       });
-      return reply.send(rowToChannel(updated!));
+      return reply.send(toResponse(updated!));
     },
   );
 

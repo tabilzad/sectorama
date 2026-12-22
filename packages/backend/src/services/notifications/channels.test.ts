@@ -244,6 +244,14 @@ describe('delivery safety', () => {
     assert.ok(err!.message.startsWith('Webhook POST failed: '), err!.message);
   });
 
+  it('masks the secret part of a webhook URL that fetch names in its error', async () => {
+    const err = await channel('discord', { webhookUrl: 'http://user:pw@127.0.0.1:9/api/webhooks/1/s3cretToken' })
+      .send(alert()).then(() => null, (e: Error) => e);
+    assert.ok(err);
+    assert.ok(!err!.message.includes('s3cretToken'), err!.message);
+    assert.ok(err!.message.includes('/api/webhooks/1/********'), err!.message);
+  });
+
   it('explains a refused connection', async () => {
     // A port that was free a moment ago refuses connections.
     const probe = createServer();

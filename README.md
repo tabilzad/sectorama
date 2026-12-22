@@ -299,6 +299,10 @@ counts as a failed delivery and is retried.
 Channels are managed from the **Notifications** page in the UI. Each channel can subscribe to any combination of alert
 types. **Test** sends a sample alert, titled as a test (webhooks receive it with `"test": true`).
 
+Saved tokens, passwords and the secret part of Slack, Discord and webhook URLs are never returned by the API: they read
+`********`, and a masked value sent back unchanged keeps the saved one (a token or password only while the channel's
+URL stays the same).
+
 ### Temperature thresholds
 
 The default zones and alert threshold for all drives are set on the **Settings** page (default alert at `50`°C;
@@ -314,6 +318,8 @@ pinnable with `TEMPERATURE_ALERT_THRESHOLD_CELSIUS`). Individual drives can over
 3. Add the new `ChannelType` and its config interface to `@sectorama/shared`
 4. Validate the config in `validateChannelConfig` (`routes/notifications/index.ts`) and add its fields to
    `ChannelFormModal.tsx`
+5. List its tokens, passwords and secret URLs in `channelSecrets.ts` so the API masks them, and pass `secretUrl` to
+   `postJson` when the URL itself is the credential
 
 ---
 

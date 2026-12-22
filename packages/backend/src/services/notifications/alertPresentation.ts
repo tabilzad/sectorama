@@ -1,4 +1,5 @@
 import type { Alert, AlertEventType, BenchmarkCompletePayload } from '@sectorama/shared';
+import { redactSecretUrl } from './channelSecrets.js';
 
 /**
  * How an alert reads in a chat or push message, shared by every channel so a
@@ -116,14 +117,19 @@ export const sendOptions = { timeoutMs: 15_000 };
  * reported as a failure that names where the server points instead.
  *
  * Error messages never contain credentials from the URL, since they are stored
- * in the alert history and logged.
+ * in the alert history, returned by the API and logged. Pass `secretUrl` when
+ * the URL itself is the credential (Slack, Discord, webhooks): the URL, and
+ * the address a redirect points to, are then shown with their secret part
+ * masked as in API responses.
  */
 export async function postJson(
   url:     string,
   body:    unknown,
   label:   string,
   headers: Record<string, string> = {},
+  opts:    { secretUrl?: boolean } = {},
 ): Promise<void> {
+  const show = (target: string) => (opts.secretUrl ? redactSecretUrl(target) : redactUrl(target));
   let res: Response;
   try {
     res = await fetch(url, {
@@ -134,13 +140,16 @@ export async function postJson(
       signal:   AbortSignal.timeout(sendOptions.timeoutMs),
     });
   } catch (err) {
-    throw new Error(`${label} POST failed: ${describeFetchError(err)}`);
+    // fetch names the URL in a few errors (one it cannot parse, or with credentials);
+    // describeFetchError has already masked any credentials in it.
+    const why = describeFetchError(err);
+    throw new Error(`${label} POST failed: ${opts.secretUrl ? why.split(redactUrl(url)).join(show(url)) : why}`);
   }
   if (res.status >= 300 && res.status < 400) {
     const location = res.headers.get('location');
     throw new Error(
       `${label} POST failed: the server redirected (${res.status})` +
-      (location ? ` to ${redactUrl(new URL(location, url).toString())}; use that URL instead` : ''),
+      (location ? ` to ${show(new URL(location, url).toString())}; use that URL instead` : ''),
     );
   }
   if (!res.ok) {

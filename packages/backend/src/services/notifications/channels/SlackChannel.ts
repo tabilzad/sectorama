@@ -28,6 +28,6 @@ export class SlackChannel implements INotificationChannel {
         },
         { type: 'context', elements: [{ type: 'mrkdwn', text: context }] },
       ],
-    }, 'Slack webhook');
+    }, 'Slack webhook', {}, { secretUrl: true });
   }
 }

@@ -18,10 +18,10 @@ export class WebhookChannel implements INotificationChannel {
 
   // The payload is the alert or report object itself, unchanged, for receivers that parse it.
   send(alert: Alert): Promise<void> {
-    return postJson(this.cfg.url, alert, 'Webhook', this.buildHeaders());
+    return postJson(this.cfg.url, alert, 'Webhook', this.buildHeaders(), { secretUrl: true });
   }
 
   sendBenchmarkReport(payload: BenchmarkCompletePayload): Promise<void> {
-    return postJson(this.cfg.url, payload, 'Webhook', this.buildHeaders());
+    return postJson(this.cfg.url, payload, 'Webhook', this.buildHeaders(), { secretUrl: true });
   }
 }

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { FormInput } from '../ui/FormInput';
 import { FormSelect } from '../ui/FormSelect';
+import { SECRET_MASK } from '@sectorama/shared';
 import type {
   NotificationChannel, ChannelType, WebhookChannelConfig, SlackChannelConfig,
   DiscordChannelConfig, NtfyChannelConfig, GotifyChannelConfig,
@@ -30,6 +31,8 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError]   = useState<string | null>(null);
 
+  // When editing, saved secrets arrive masked (SECRET_MASK) and are sent back
+  // as they are; the server keeps the saved value for any it gets back unchanged.
   const initialOf = <T,>(t: ChannelType): T | null => (initial?.type === t ? (initial.config as T) : null);
 
   // Webhook fields
@@ -167,6 +170,7 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                 placeholder="https://discord.com/api/webhooks/…"
                 extraClassName="font-mono"
               />
+              <MaskedUrlHint value={discordUrl} />
               <Hint>In Discord: Server Settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.</Hint>
             </Wide>
           )}
@@ -196,12 +200,15 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                 extraClassName="font-mono"
               />
               <Wide>
-                <FormInput
+                <SecretInput
                   label="Access token (optional)"
                   value={ntfyToken}
-                  onChange={e => setNtfyToken(e.target.value)}
+                  onChange={setNtfyToken}
                   placeholder="tk_…"
-                  extraClassName="font-mono"
+                  noun="token"
+                  destination="server URL"
+                  moved={!sameUrl(ntfyServer, initNtfy?.serverUrl)}
+                  keptNote=" Clear the field to remove it."
                 />
                 <Hint>
                   Subscribe to the same topic in the ntfy app. Topics on ntfy.sh are public, so pick a name
@@ -223,13 +230,15 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                 placeholder="https://gotify.example.com"
                 extraClassName="font-mono"
               />
-              <FormInput
+              <SecretInput
                 label="Application token"
                 required
                 value={gotifyToken}
-                onChange={e => setGotifyToken(e.target.value)}
+                onChange={setGotifyToken}
                 placeholder="A1b2C3d4…"
-                extraClassName="font-mono"
+                noun="token"
+                destination="server URL"
+                moved={!sameUrl(gotifyServer, initGotify?.serverUrl)}
               />
               <Wide>
                 <Hint>In Gotify: Apps → Create Application, then copy its token. Critical alerts arrive at a priority that pops up on your phone.</Hint>
@@ -249,6 +258,7 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                 placeholder="https://hooks.slack.com/services/…"
                 extraClassName="font-mono"
               />
+              <MaskedUrlHint value={slackUrl} />
             </Wide>
           )}
 
@@ -265,6 +275,7 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
                   placeholder="https://example.com/webhook"
                   extraClassName="font-mono"
                 />
+                <MaskedUrlHint value={webhookUrl} />
                 <Hint>Receives each alert as JSON, for Home Assistant, n8n or your own scripts.</Hint>
               </Wide>
 
@@ -281,18 +292,28 @@ export default function ChannelForm({ initial, onSave, onCancel }: Props) {
               {authType === 'basic' && (
                 <>
                   <FormInput label="Username" required value={username} onChange={e => setUsername(e.target.value)} />
-                  <FormInput label="Password" required type="password" value={password} onChange={e => setPassword(e.target.value)} />
+                  <SecretInput
+                    label="Password"
+                    required
+                    value={password}
+                    onChange={setPassword}
+                    noun="password"
+                    destination="URL"
+                    moved={!sameUrl(webhookUrl, initWebhook?.url)}
+                  />
                 </>
               )}
 
               {authType === 'bearer' && (
-                <FormInput
+                <SecretInput
                   label="Token"
                   required
                   value={bearerToken}
-                  onChange={e => setBearerToken(e.target.value)}
+                  onChange={setBearerToken}
                   placeholder="Bearer token"
-                  extraClassName="font-mono"
+                  noun="token"
+                  destination="URL"
+                  moved={!sameUrl(webhookUrl, initWebhook?.url)}
                 />
               )}
             </>
@@ -324,4 +345,68 @@ function Wide({ children }: { children: ReactNode }) {
 
 function Hint({ children }: { children: ReactNode }) {
   return <p className="text-xs text-gray-500">{children}</p>;
+}
+
+/** Under a Slack, Discord or webhook URL whose secret part came back masked. */
+function MaskedUrlHint({ value }: { value: string }) {
+  if (!value.includes(SECRET_MASK)) return null;
+  return <Hint>The secret part of the saved URL is hidden as {SECRET_MASK}. Pasting a full URL replaces it.</Hint>;
+}
+
+interface SecretInputProps {
+  label:        string;
+  value:        string;
+  onChange:     (value: string) => void;
+  required?:    boolean;
+  placeholder?: string;
+  /** What the hint calls the secret: "token" or "password". */
+  noun:         string;
+  /** What the hint calls the field deliveries are sent to. */
+  destination:  string;
+  /** The destination was edited: the server keeps a saved secret only while it is unchanged. */
+  moved:        boolean;
+  /** Appended to the hint while the saved value is kept. */
+  keptNote?:    string;
+}
+
+/** A token or password field. When editing, it holds the masked saved value, which keeps the secret if left alone. */
+function SecretInput({ label, value, onChange, required, placeholder, noun, destination, moved, keptNote = '' }: SecretInputProps) {
+  const saved = value === SECRET_MASK;
+  return (
+    <div className="space-y-1.5">
+      <FormInput
+        label={label}
+        required={required}
+        type="password"
+        // Not a sign-in password: keeps password managers from saving it or filling it in.
+        autoComplete="new-password"
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        // Selected on focus, so typing a new value replaces the placeholder in one go.
+        onFocus={e => { if (saved) e.target.select(); }}
+        placeholder={placeholder}
+        extraClassName="font-mono"
+      />
+      {saved && (moved
+        ? <p className="text-xs text-warn">Enter the {noun} again: the saved one is only kept while the {destination} is unchanged.</p>
+        : <Hint>The saved {noun} is kept unless a new one is entered.{keptNote}</Hint>)}
+    </div>
+  );
+}
+
+/**
+ * Whether a destination URL still matches the saved one, compared after
+ * normalisation as the server does (channelSecrets.ts), so an added trailing
+ * slash does not count as a change.
+ */
+function sameUrl(value: string, saved: string | undefined): boolean {
+  if (saved === undefined) return false;
+  const normalise = (v: string) => {
+    try {
+      return new URL(v.trim()).toString();
+    } catch {
+      return v.trim();
+    }
+  };
+  return normalise(value) === normalise(saved);
 }
