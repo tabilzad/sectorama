@@ -47,6 +47,11 @@ RUN npm run build -w @sectorama/backend
 # Remove devDependencies to slim the production node_modules
 RUN npm prune --omit=dev
 
+# npm creates packages/backend/node_modules only for dependencies it could not
+# hoist to the root, so the directory may not exist. Create it so the copy in
+# the production stage always has a source (an empty one if all were hoisted).
+RUN mkdir -p packages/backend/node_modules
+
 # ─── Stage 3: Production image ─────────────────────────────────────────────
 FROM node:22-alpine AS production
 WORKDIR /app
@@ -63,7 +68,7 @@ RUN apk add --no-cache smartmontools fio
 # Copy production node_modules and compiled output from build-backend
 COPY --from=build-backend /app/node_modules ./node_modules
 # Copy any per-package node_modules npm didn't hoist to the root
-# (e.g. drizzle-orm when drizzle-kit causes a version split)
+# (always present, possibly empty: see the build-backend stage)
 COPY --from=build-backend /app/packages/backend/node_modules ./packages/backend/node_modules
 COPY --from=build-backend /app/packages/shared/dist ./packages/shared/dist
 COPY --from=build-backend /app/packages/shared/package.json ./packages/shared/package.json
