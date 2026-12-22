@@ -4,8 +4,21 @@ import { VitePWA } from 'vite-plugin-pwa';
 import path from 'path';
 import { execSync } from 'child_process';
 
+/**
+ * Version shown in the footer. CI passes the release tag as APP_VERSION
+ * ("v0.1.0"). The leading "v" is dropped exactly as appVersion() in the backend
+ * drops it, so the footer starts from the version /api/v1/health reports
+ * ("0.1.0"). A release version (major.minor...) then gets a "v": the footer
+ * links it to that tag's GitHub release, and the "v" sets it apart from a
+ * commit hash. Anything else, such as 'dev', shows as the backend reports it.
+ * Without APP_VERSION the footer shows the short commit hash.
+ */
 function getVersion(): string {
-  if (process.env['APP_VERSION']) return process.env['APP_VERSION'];
+  const appVersion = process.env['APP_VERSION'];
+  if (appVersion) {
+    const reported = /^v\d/.test(appVersion) ? appVersion.slice(1) : appVersion;
+    return /^\d+\.\d/.test(reported) ? `v${reported}` : reported;
+  }
   try {
     return execSync('git rev-parse --short HEAD', {
       encoding: 'utf8',
