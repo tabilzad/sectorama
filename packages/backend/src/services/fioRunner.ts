@@ -59,35 +59,47 @@ export interface FioResult {
   latP999Ns: number;   // 99.9th percentile
 }
 
+/** How a fio process ended: what its 'close' event reports, plus everything it wrote. */
+export interface FioExit {
+  code:   number | null;   // null when fio was killed by a signal
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+}
+
 // ─── Internal: fio --output-format=json shape ─────────────────────────────────
+// Every field is optional here: the report comes from another program, and a
+// job that failed part-way can leave any of them out. parseFioOutput checks
+// each one it uses.
 
 interface FioJsonPercentiles {
-  '50.000000': number;
-  '95.000000': number;
-  '99.000000': number;
-  '99.900000': number;
+  '50.000000'?: number;
+  '95.000000'?: number;
+  '99.000000'?: number;
+  '99.900000'?: number;
 }
 
 interface FioJsonLatStats {
-  mean:        number;
+  mean?:       number;
   percentile?: FioJsonPercentiles;
 }
 
 interface FioJsonReadStats {
-  bw:      number;         // KiB/s
-  iops:    number;
+  io_bytes?: number;         // bytes read after ramp time
+  bw?:       number;         // KiB/s
+  iops?:     number;
   // fio puts percentile distributions in clat_ns (completion latency),
   // not lat_ns (total latency). lat_ns only carries mean/min/max/stddev.
-  clat_ns: FioJsonLatStats;
-  lat_ns:  { mean: number };
+  clat_ns?:  FioJsonLatStats;
 }
 
 interface FioJsonJob {
-  read: FioJsonReadStats;
+  error?: number;            // errno of the first error the job hit; 0 when it ran clean
+  read?:  FioJsonReadStats;
 }
 
 interface FioJsonOutput {
-  jobs: FioJsonJob[];
+  jobs?: FioJsonJob[];
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -137,29 +149,128 @@ export function buildFioArgs(params: FioJobParams): string[] {
   return args;
 }
 
-/** Parse a fio JSON blob (--output-format=json) into a FioResult. */
-export function parseFioOutput(raw: unknown): FioResult {
-  const output = raw as FioJsonOutput;
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
 
-  if (!Array.isArray(output.jobs) || output.jobs.length === 0) {
+/** A field every completed read job reports above zero; zero or absent means no usable result. */
+function requirePositive(value: unknown, field: string): number {
+  if (!isFiniteNumber(value) || value <= 0) {
+    throw new Error(`fio JSON ${field} must be a positive number, got ${String(value)}`);
+  }
+  return value;
+}
+
+/** One of the clat_ns percentiles a FioResult carries, keyed as fio writes them. */
+function requirePercentile(pct: FioJsonPercentiles | undefined, key: keyof FioJsonPercentiles): number {
+  const value = pct?.[key];
+  if (!isFiniteNumber(value)) {
+    throw new Error(`fio JSON read.clat_ns.percentile["${key}"] must be a number, got ${String(value)}`);
+  }
+  return value;
+}
+
+/**
+ * Parse a fio JSON blob (--output-format=json) into a FioResult.
+ *
+ * Throws when a field the result needs is missing, zero or not a number. A job
+ * that read nothing, or lost the device part-way, must not pass for a
+ * measurement with zeros in it.
+ */
+export function parseFioOutput(raw: unknown): FioResult {
+  const output = raw as FioJsonOutput | null;
+
+  if (!Array.isArray(output?.jobs) || output.jobs.length === 0) {
     throw new Error('fio JSON output contained no job entries');
   }
 
   // With --group_reporting the first (and only) entry holds aggregated stats.
-  const r   = output.jobs[0].read;
+  const r   = output.jobs[0]?.read;
   // Percentile distributions are under clat_ns (completion latency).
   // lat_ns carries mean/min/max but no percentile breakdown.
-  const pct = r.clat_ns?.percentile;
+  const pct = r?.clat_ns?.percentile;
+
+  requirePositive(r?.io_bytes, 'read.io_bytes');
 
   return {
-    bwBps:     (r.bw    ?? 0) * 1024,   // KiB/s → bytes/s
-    iops:       r.iops  ?? 0,
-    latMeanNs:  r.clat_ns?.mean ?? r.lat_ns?.mean ?? 0,
-    latP50Ns:   pct?.['50.000000'] ?? 0,
-    latP95Ns:   pct?.['95.000000'] ?? 0,
-    latP99Ns:   pct?.['99.000000'] ?? 0,
-    latP999Ns:  pct?.['99.900000'] ?? 0,
+    bwBps:     requirePositive(r?.bw,            'read.bw') * 1024,   // KiB/s → bytes/s
+    iops:      requirePositive(r?.iops,          'read.iops'),
+    latMeanNs: requirePositive(r?.clat_ns?.mean, 'read.clat_ns.mean'),
+    latP50Ns:  requirePercentile(pct, '50.000000'),
+    latP95Ns:  requirePercentile(pct, '95.000000'),
+    latP99Ns:  requirePercentile(pct, '99.000000'),
+    latP999Ns: requirePercentile(pct, '99.900000'),
   };
+}
+
+/** Longest stretch of fio's output carried into an error message. */
+const MAX_DETAIL_CHARS = 500;
+
+/** The last MAX_DETAIL_CHARS of some fio output, on one line. */
+function outputTail(text: string): string {
+  const oneLine = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join(' | ');
+  return oneLine.length > MAX_DETAIL_CHARS ? `…${oneLine.slice(-MAX_DETAIL_CHARS)}` : oneLine;
+}
+
+/**
+ * Turn a finished fio process into a FioResult, or throw why it cannot be one.
+ * Separate from runFioJob so it can be tested without spawning fio.
+ *
+ * The job failed when fio exited non-zero, was killed, or reported an errno for
+ * the job — even if its stdout still holds a JSON report, whose numbers then
+ * cover only the I/O before the failure. The message names the device and
+ * carries the end of stderr, where fio writes the failing I/O, e.g.
+ * "fio: io_u error on file /dev/sdb: Input/output error: read offset=…, buflen=…".
+ */
+export function interpretFioExit(devicePath: string, exit: FioExit): FioResult {
+  // fio sometimes writes warning/error lines to stdout before the JSON blob.
+  // Find the first '{' to skip any non-JSON prefix.
+  const jsonStart = exit.stdout.indexOf('{');
+  const prefix    = jsonStart === -1 ? exit.stdout : exit.stdout.slice(0, jsonStart);
+
+  let report:     unknown;
+  let parseError: string | null = null;
+  if (jsonStart !== -1) {
+    try {
+      report = JSON.parse(exit.stdout.slice(jsonStart));
+    } catch (err) {
+      parseError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  const jobError = (report as FioJsonOutput | undefined)?.jobs?.[0]?.error;
+  const errno    = isFiniteNumber(jobError) && jobError !== 0 ? jobError : null;
+
+  if (exit.code !== 0 || errno !== null) {
+    const how = exit.code === null
+      ? `killed by ${exit.signal ?? 'a signal'}`
+      : `exit code ${exit.code}`;
+    const detail = outputTail(exit.stderr) || outputTail(prefix);
+    throw new Error(
+      `fio failed on ${devicePath} (${how}${errno !== null ? `, errno ${errno}` : ''})` +
+      (detail ? `: ${detail}` : ''),
+    );
+  }
+
+  if (jsonStart === -1) {
+    throw new Error(
+      `fio exited 0 on ${devicePath} with no JSON in stdout. ` +
+      `stdout: ${outputTail(exit.stdout)} | stderr: ${outputTail(exit.stderr)}`,
+    );
+  }
+  if (parseError !== null) {
+    throw new Error(
+      `fio output parse failed on ${devicePath}: ${parseError}. stdout[0..200]: ${exit.stdout.slice(0, 200)}`,
+    );
+  }
+
+  try {
+    return parseFioOutput(report);
+  } catch (err) {
+    throw new Error(
+      `fio on ${devicePath} produced no usable result: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 // ─── Watchdog timeout ─────────────────────────────────────────────────────────
@@ -214,25 +325,13 @@ export async function runFioJob(params: FioJobParams): Promise<FioResult> {
     proc.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
     proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
 
-    proc.on('close', code => {
+    proc.on('close', (code, signal) => {
       clearTimeout(watchdog);
       if (timedOut) return;   // promise already rejected by the watchdog
-      // fio sometimes writes warning/error lines to stdout before the JSON blob.
-      // Find the first '{' to skip any non-JSON prefix.
-      const jsonStart = stdout.indexOf('{');
-      if (jsonStart === -1) {
-        reject(new Error(
-          `fio exited ${code} with no JSON in stdout. ` +
-          `stdout: ${stdout.slice(0, 200)} | stderr: ${stderr.slice(0, 200)}`,
-        ));
-        return;
-      }
       try {
-        resolve(parseFioOutput(JSON.parse(stdout.slice(jsonStart))));
+        resolve(interpretFioExit(params.devicePath, { code, signal, stdout, stderr }));
       } catch (err) {
-        reject(new Error(
-          `fio output parse failed: ${err}. stdout[0..200]: ${stdout.slice(0, 200)}`,
-        ));
+        reject(err);
       }
     });
 
