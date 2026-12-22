@@ -43,6 +43,6 @@ export class DiscordChannel implements INotificationChannel {
         })),
         timestamp,
       }],
-    }, 'Discord webhook');
+    }, 'Discord webhook', {}, { secretUrl: true });
   }
 }

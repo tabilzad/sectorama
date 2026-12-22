@@ -306,6 +306,16 @@ export type ChannelConfig =
     | NtfyChannelConfig
     | GotifyChannelConfig;
 
+/** Stands in for a saved secret in API responses; see NotificationChannel. */
+export const SECRET_MASK = '********';
+
+/**
+ * A notification channel as the API returns it. Secrets in `config` are
+ * masked with SECRET_MASK: tokens and passwords are replaced by it, and in
+ * Slack, Discord and webhook URLs, where the URL itself is the credential, the
+ * last path segment and every query value are. Server URLs and the ntfy topic
+ * stay readable. Sending a masked value back unchanged keeps the saved secret.
+ */
 export interface NotificationChannel {
     id: number;
     name: string;
