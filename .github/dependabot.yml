@@ -1,0 +1,53 @@
+# Dependabot version updates. Security updates are a repository setting and are
+# raised on their own, outside the groups below.
+#
+# The Docker base image is not covered yet: the Dockerfile follows the floating
+# node:22-alpine tag and installs unpinned Alpine packages, so Dependabot has
+# no pinned version to keep current there yet.
+version: 2
+
+updates:
+  # npm workspaces share the root lockfile, so one entry covers the backend,
+  # frontend and shared packages.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # Each group opens a single pull request, so this leaves room for both groups
+    # and a few major upgrades at a time.
+    open-pull-requests-limit: 5
+    # A lowercase prefix keeps Dependabot's subjects lowercase too
+    # ("deps: bump the production group with 3 updates").
+    commit-message:
+      prefix: deps
+      prefix-development: deps-dev
+    groups:
+      # Minor and patch releases arrive as one pull request per dependency type.
+      # Major upgrades match no group, so each one gets its own pull request that
+      # can be tested and reverted on its own.
+      production:
+        dependency-type: production
+        update-types: [minor, patch]
+      development:
+        dependency-type: development
+        update-types: [minor, patch]
+    ignore:
+      # The type definitions follow the Node.js major that CI and the image run.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      # Pinned in the frontend so the lockfile always carries rollup's Linux
+      # native binaries. They have to match the rollup version that vite
+      # resolves, so they are bumped by hand together with it.
+      - dependency-name: "@rollup/rollup-linux-x64-*"
+
+  # Workflows pin actions to a major tag, so almost every update here is a major
+  # bump; one weekly pull request lets CI check them together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ["*"]

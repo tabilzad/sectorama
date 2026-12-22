@@ -1,0 +1,155 @@
+name: Dependency audit
+
+on:
+  pull_request:
+    paths:
+      - package.json
+      - package-lock.json
+      - packages/*/package.json
+      - .github/workflows/dependency-audit.yml
+  # Weekly, so advisories published against dependencies that have not changed
+  # still show up.
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit production dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # npm audit works from the lockfile, so nothing is installed and no package
+      # scripts run. Only production dependencies (what ships in the image) are
+      # checked. The job fails on critical advisories; every other severity is
+      # listed in the job summary and raised as a warning without failing.
+      - name: npm audit --omit=dev
+        env:
+          AUDIT_REPORT: ${{ runner.temp }}/npm-audit.json
+        run: |
+          npm audit --omit=dev --json > "$AUDIT_REPORT" || true
+          node <<'EOF'
+          const fs = require('fs');
+
+          const LEVELS = ['critical', 'high', 'moderate', 'low', 'info'];
+          const lines = [];
+
+          // Advisory titles go into Markdown table cells.
+          const cell = (text) =>
+            String(text)
+              .replace(/[\\|[\]]/g, '\\$&')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+
+          // Workflow command (annotation) messages need %, CR and LF escaped.
+          const annotate = (level, title, message) =>
+            console.log(
+              `::${level} title=${title}::${String(message)
+                .replace(/%/g, '%25')
+                .replace(/\r/g, '%0D')
+                .replace(/\n/g, '%0A')}`,
+            );
+
+          function fixText(fix) {
+            if (fix === true) return '`npm audit fix`';
+            if (!fix) return 'none yet';
+            return `${fix.name} ${fix.version}${fix.isSemVerMajor ? ' (major)' : ''}`;
+          }
+
+          function run() {
+            lines.push('## Production dependency audit', '');
+
+            let report;
+            try {
+              report = JSON.parse(fs.readFileSync(process.env.AUDIT_REPORT, 'utf8'));
+            } catch (err) {
+              report = { message: `its output could not be read (${err.message})` };
+            }
+            report = report || {};
+            if (report.error || !report.metadata || !report.metadata.vulnerabilities) {
+              // When the registry cannot be reached, npm leaves error.summary empty
+              // and puts the cause in message.
+              const error = report.error || {};
+              const reason = String(
+                error.summary || report.message || error.code || 'unexpected output',
+              ).split('\n')[0];
+              lines.push(`npm audit did not complete: ${cell(reason)}`);
+              annotate('error', 'npm audit did not complete', reason);
+              return 1;
+            }
+
+            const counts = report.metadata.vulnerabilities;
+            lines.push('| Severity | Affected packages |', '| --- | ---: |');
+            for (const level of LEVELS) lines.push(`| ${level} | ${counts[level] || 0} |`);
+            lines.push('');
+
+            const affected = Object.values(report.vulnerabilities || {}).sort(
+              (a, b) =>
+                LEVELS.indexOf(a.severity) - LEVELS.indexOf(b.severity) ||
+                a.name.localeCompare(b.name),
+            );
+            if (affected.length > 0) {
+              lines.push(
+                '| Package | Severity | Direct | Advisories | Fix |',
+                '| --- | --- | --- | --- | --- |',
+              );
+              for (const pkg of affected) {
+                const advisories = pkg.via
+                  .map((via) =>
+                    typeof via === 'string'
+                      ? `through ${cell(via)}`
+                      : `[${cell(via.title)}](${via.url}) (${via.severity})`,
+                  )
+                  .join('<br>');
+                lines.push(
+                  `| ${cell(pkg.name)} | ${pkg.severity} | ${pkg.isDirect ? 'yes' : 'no'} | ${advisories} | ${cell(fixText(pkg.fixAvailable))} |`,
+                );
+              }
+              lines.push('');
+            }
+
+            const critical = counts.critical || 0;
+            const total = counts.total || 0;
+            if (critical > 0) {
+              lines.push(`**Failed:** ${critical} production package(s) have critical advisories.`);
+              annotate(
+                'error',
+                'Critical production advisories',
+                `${critical} production package(s) have critical advisories; see the job summary.`,
+              );
+              return 1;
+            }
+            if (total > 0) {
+              lines.push(
+                `**Passed:** no critical advisories. The ${total} package(s) above have lower-severity advisories to follow up.`,
+              );
+              annotate(
+                'warning',
+                'Production advisories',
+                `${total} production package(s) have advisories below critical; see the job summary.`,
+              );
+            } else {
+              lines.push('**Passed:** no known advisories in production dependencies.');
+            }
+            return 0;
+          }
+
+          process.exitCode = run();
+          const text = `${lines.join('\n')}\n`;
+          process.stdout.write(text);
+          if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+          EOF
