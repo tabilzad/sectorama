@@ -139,6 +139,11 @@ function describeInterval(minutes: number): string {
   return `Every ${minutes / 60} hours`;
 }
 
+function describeRetention(days: number): string {
+  if (days === 0) return 'keep everything';
+  return `${days} day${days === 1 ? '' : 's'}`;
+}
+
 const SHARED_CATEGORIES = [
   { label: 'OS & environment', detail: 'OS type/arch, RAM, fio version, app version' },
   { label: 'Drive identity',   detail: 'Vendor, model, firmware, capacity, interface type' },
@@ -292,7 +297,7 @@ export default function SettingsPage() {
         >
           <SettingRow
             label="Keep detailed history for"
-            hint={`Older readings are removed by a clean-up that runs once a day, so a change takes effect at the next run. 0 keeps everything. Default: ${defaults.smartHistory.retentionDays} days.`}
+            hint={`0 keeps everything. Otherwise older readings are removed by a clean-up that runs once a day, so a change takes effect at the next run; removed readings cannot be recovered. Default: ${describeRetention(defaults.smartHistory.retentionDays)}.`}
             lockedBy={lockedBy('smartHistory.retentionDays')}
           >
             <NumberSetting
