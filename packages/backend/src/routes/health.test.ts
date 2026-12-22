@@ -31,11 +31,28 @@ const get = async () => {
 
 describe('GET /api/v1/health', () => {
   it('reports the version the image was built with', async () => {
-    process.env['APP_VERSION'] = 'v1.2.3';
+    process.env['APP_VERSION'] = '1.2.3';
     const body = await get();
     assert.equal(body.status, 'ok');
-    assert.equal(body.version, 'v1.2.3');
+    assert.equal(body.version, '1.2.3');
     assert.ok(!Number.isNaN(Date.parse(body.timestamp)));
+  });
+
+  it('drops the leading v of a release tag, matching the Docker image tags', async () => {
+    process.env['APP_VERSION'] = 'v0.1.0';
+    assert.equal((await get()).version, '0.1.0');
+  });
+
+  it('keeps the pre-release suffix of a tag', async () => {
+    process.env['APP_VERSION'] = 'v0.1.0-rc.1';
+    assert.equal((await get()).version, '0.1.0-rc.1');
+  });
+
+  it('leaves a value that is not a v-prefixed version unchanged', async () => {
+    for (const version of ['dev', 'vnext', 'v', 'V1.2.3', 'abc1234']) {
+      process.env['APP_VERSION'] = version;
+      assert.equal((await get()).version, version);
+    }
   });
 
   it("reports 'dev' when no version is set", async () => {

@@ -7,12 +7,17 @@ import type { EnvironmentInfo } from '@sectorama/shared';
 const execFileAsync = promisify(execFile);
 
 /**
- * Release this build reports: the git tag passed to the Docker image as the
- * APP_VERSION build argument, or 'dev' when it is unset or blank (local builds
- * and running from source).
+ * Release this build reports: the APP_VERSION build argument of the Docker
+ * image, or 'dev' when it is unset or blank (local builds and running from
+ * source).
+ *
+ * CI passes the git tag ("v0.1.0"). The leading "v" is dropped when a digit
+ * follows, so the version reads "0.1.0" as in package.json and the Docker image
+ * tags. Any other value, such as 'dev', is reported unchanged.
  */
 export function appVersion(): string {
-  return process.env['APP_VERSION'] || 'dev';
+  const version = process.env['APP_VERSION'] || 'dev';
+  return /^v\d/.test(version) ? version.slice(1) : version;
 }
 
 function readSwap(): { total: number; active: boolean } {
