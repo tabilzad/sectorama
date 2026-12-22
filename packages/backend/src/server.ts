@@ -1,5 +1,6 @@
 import { config } from './config.js';
 import { initDb } from './db';
+import { strandedDatabaseWarning } from './db/strandedDatabase.js';
 import { buildApp } from './app.js';
 import { initVapid } from './services/pushService.js';
 import { initSmartReplay } from './ws/liveFeed.js';
@@ -13,6 +14,12 @@ import { startDeliveryWorker } from './services/notifications/notificationServic
 
 async function main() {
   // ── Initialize SQLite ──────────────────────────────────────────────────────
+  // Checked before initDb, which creates the configured file: without it, a
+  // database left at the default location would be passed over silently in
+  // favour of a new, empty one.
+  const stranded = strandedDatabaseWarning(config.sqlite.path);
+  if (stranded) console.warn(stranded);
+
   console.log(`[sectorama] Initializing SQLite at ${config.sqlite.path}...`);
   initDb();
   console.log('[sectorama] SQLite ready');
