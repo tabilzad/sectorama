@@ -1,4 +1,4 @@
-import { config } from './config.js';
+import { config, describeInfluxConfig } from './config.js';
 import { initDb } from './db';
 import { strandedDatabaseWarning } from './db/strandedDatabase.js';
 import { buildApp } from './app.js';
@@ -24,6 +24,11 @@ async function main() {
   console.log(`[sectorama] Initializing SQLite at ${config.sqlite.path}...`);
   initDb();
   console.log('[sectorama] SQLite ready');
+
+  // ── InfluxDB export (optional) ─────────────────────────────────────────────
+  const influx = describeInfluxConfig(config.influx);
+  console.log(influx.status);
+  if (influx.warning) console.warn(influx.warning);
 
   // Fail any runs stranded in 'pending'/'running' by a previous process —
   // must happen before routes and schedulers can start new runs.
@@ -62,7 +67,8 @@ async function main() {
 
   // Copy results of benchmarks recorded before SQLite held them out of InfluxDB.
   // Background and non-fatal: runs not imported yet are imported when first
-  // opened, and anything left is retried on the next start.
+  // opened, and anything left is retried on the next start. With the export
+  // off it only reports how many runs are waiting.
   importLegacyBenchmarkResults()
     .catch(err => console.warn('[sectorama] benchmark results import failed (non-fatal):', err));
 

@@ -165,7 +165,7 @@ export default function SettingsPage() {
     return <ErrorMessage message="Could not load settings." retry={() => { void sharing.refetch(); void runtime.refetch(); }} />;
   }
 
-  const { settings, defaults, managedByEnv } = runtime.data;
+  const { settings, defaults, managedByEnv, influxExport } = runtime.data;
   const lockedBy = (path: RuntimeSettingPath) => managedByEnv[path];
   const saving   = update.isPending;
 
@@ -288,7 +288,9 @@ export default function SettingsPage() {
         {/* ── SMART history ───────────────────────────────────────────────── */}
         <Card
           title="SMART history"
-          description="The 24-hour and 7-day charts show every poll from Sectorama's own database. Longer ranges are read from InfluxDB, which keeps readings for its own retention period."
+          description={influxExport
+            ? "The 24-hour and 7-day charts show every poll from Sectorama's own database. Longer ranges are read from InfluxDB, which keeps readings for its own retention period."
+            : "Every chart reads from Sectorama's own database: the 24-hour and 7-day charts show every poll, and longer ranges are averaged with each window's peak kept. The InfluxDB export is off."}
         >
           <SettingRow
             label="Keep detailed history for"

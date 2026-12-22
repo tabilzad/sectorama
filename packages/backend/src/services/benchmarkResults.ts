@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import { flux } from '@influxdata/influxdb-client';
 import type { BenchmarkPoint, BenchmarkProfile, ProfileResult } from '@sectorama/shared';
 import { getSqlite } from '../db/index.js';
-import { getQueryApi } from '../db/influx.js';
+import { getQueryApi, influxEnabled } from '../db/influx.js';
 import { config } from '../config.js';
 import { PROFILE_ORDER } from './benchmarkProfiles.js';
 
@@ -20,6 +20,23 @@ import { PROFILE_ORDER } from './benchmarkProfiles.js';
  * comes first, so their charts keep working after the upgrade. Runs created
  * since have `results_stored = 1` from the start and never touch InfluxDB on
  * read.
+ *
+ * Nothing is imported while the InfluxDB export is off: those runs stay as
+ * they are, without results, until it is turned on.
+ *
+ * A run is marked imported only when InfluxDB returned results for it. An
+ * empty answer is not proof that there is nothing to import: InfluxDB may be
+ * a different or freshly recreated server, which a user can still fix by
+ * pointing the app back at the right one. So an empty answer leaves the run
+ * unimported and records when InfluxDB first had nothing for it
+ * (`legacy_empty_since`). Reads do not ask for such a run again; each startup
+ * pass does, until LEGACY_EMPTY_GIVE_UP_MS after that first empty answer.
+ * After that, the results are taken to be gone for good (aged out of the
+ * bucket's retention, or a run that failed before writing any) and the run is
+ * no longer asked for, so a run whose data is gone does not cost a lookup on
+ * every start forever. The period is wall-clock time and keeps running while
+ * the export is off, so a run that had an empty answer and then waited out the
+ * period with the export off is not asked for again when the export returns.
  */
 
 export interface RunResults {
@@ -36,6 +53,8 @@ export interface RunRef {
   startedAt:     string;
   status:        string;
   resultsStored: boolean;
+  /** When InfluxDB first had nothing for the run (Unix ms), if it ever had nothing. */
+  legacyEmptySince?: number | null;
 }
 
 interface ProfileRow {
@@ -65,6 +84,10 @@ function prepare(db: Database.Database) {
       'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ),
     markStored:     db.prepare<[number]>('UPDATE benchmark_runs SET results_stored = 1 WHERE run_id = ?'),
+    // Keeps the time of the first empty answer, so the give-up period runs from there.
+    markEmpty:      db.prepare<[number, number]>(
+      'UPDATE benchmark_runs SET legacy_empty_since = COALESCE(legacy_empty_since, ?) WHERE run_id = ?',
+    ),
     pointsForRun:   db.prepare<[number], { position: number; speed_bps: number }>(
       'SELECT position, speed_bps FROM benchmark_points WHERE run_id = ? ORDER BY idx',
     ),
@@ -72,14 +95,18 @@ function prepare(db: Database.Database) {
       'SELECT * FROM benchmark_profile_results WHERE run_id = ?',
     ),
     // Runs still in progress are skipped: they were created by this version and
-    // write their own results.
+    // write their own results. A read only imports runs InfluxDB has never
+    // answered empty for; the startup pass also retries those that it has,
+    // until the give-up time passed as the parameter.
     pendingForDrive: db.prepare<[number], { run_id: number; started_at: string; status: string }>(
       "SELECT run_id, started_at, status FROM benchmark_runs " +
-      "WHERE drive_id = ? AND results_stored = 0 AND status NOT IN ('pending', 'running') ORDER BY run_id",
+      "WHERE drive_id = ? AND results_stored = 0 AND legacy_empty_since IS NULL " +
+      "AND status NOT IN ('pending', 'running') ORDER BY run_id",
     ),
-    pendingImport:  db.prepare<[], { run_id: number; started_at: string }>(
+    pendingImport:  db.prepare<[number], { run_id: number; started_at: string }>(
       "SELECT run_id, started_at FROM benchmark_runs " +
-      "WHERE results_stored = 0 AND status NOT IN ('pending', 'running') ORDER BY run_id",
+      "WHERE results_stored = 0 AND (legacy_empty_since IS NULL OR legacy_empty_since > ?) " +
+      "AND status NOT IN ('pending', 'running') ORDER BY run_id",
     ),
   };
 }
@@ -119,15 +146,33 @@ export function storeProfileResults(runId: number, results: ProfileResult[]): vo
   })();
 }
 
-/** Store everything imported for a run in one transaction, so a run is never half imported. */
-function storeImported(runId: number, results: RunResults): void {
+/**
+ * Store what InfluxDB returned for a run. Results are stored in one
+ * transaction, so a run is never half imported. An empty answer marks nothing
+ * imported and only records when InfluxDB first had nothing (see the top of
+ * this file). Returns whether there were results.
+ */
+function storeImported(runId: number, results: RunResults, now: number): boolean {
   const s = statements();
+  if (results.points.length === 0 && results.profileResults.length === 0) {
+    s.markEmpty.run(now, runId);
+    return false;
+  }
   s.db.transaction(() => {
     storeCurvePoints(runId, results.points);
     storeProfileResults(runId, results.profileResults);
     s.markStored.run(runId);
   })();
+  return true;
 }
+
+/**
+ * How long after InfluxDB first had nothing for a run the startup pass keeps
+ * asking for it. Long enough to notice and fix an app pointed at the wrong or
+ * a recreated InfluxDB, short enough that results that are gone stop costing
+ * a lookup on every start.
+ */
+export const LEGACY_EMPTY_GIVE_UP_MS = 30 * 86_400_000;
 
 // ─── Read ─────────────────────────────────────────────────────────────────────
 
@@ -173,7 +218,9 @@ export function resetLegacyCooldown(): void {
  * Results of one run, importing them first if the run predates the SQLite
  * tables. If that import fails because InfluxDB is unreachable, the run comes
  * back with empty results and the import is tried again later: after
- * LEGACY_RETRY_COOLDOWN_MS on a read, or at the next start.
+ * LEGACY_RETRY_COOLDOWN_MS on a read, or at the next start. A run InfluxDB
+ * has already had nothing for, or any unimported run while the export is
+ * off, comes back with empty results without asking.
  */
 export async function getRunResults(
   run:    RunRef,
@@ -183,12 +230,15 @@ export async function getRunResults(
   if (run.resultsStored || run.status === 'pending' || run.status === 'running') {
     return readRunResults(run.runId);
   }
+  if (!influxEnabled() || run.legacyEmptySince != null) {
+    return readRunResults(run.runId);
+  }
   if (now - legacyFailedAt < LEGACY_RETRY_COOLDOWN_MS) {
     return readRunResults(run.runId);   // InfluxDB failed moments ago: do not wait on it again
   }
   try {
     const results = await source(run.runId, run.startedAt);
-    storeImported(run.runId, results);
+    storeImported(run.runId, results, now);
     return readRunResults(run.runId);
   } catch (err) {
     legacyFailedAt = now;
@@ -200,13 +250,14 @@ export async function getRunResults(
 /**
  * Import one drive's runs that predate the SQLite tables, so a verdict drawn
  * from its history (the speed trend) includes them. Stops at the first failure,
- * like the startup pass.
+ * like the startup pass. Does nothing while the export is off.
  */
 export async function importDriveRuns(
   driveId: number,
   source:  LegacyResultsSource = fetchLegacyResults,
   now:     number = Date.now(),
 ): Promise<void> {
+  if (!influxEnabled()) return;
   for (const run of statements().pendingForDrive.all(driveId)) {
     await getRunResults({ runId: run.run_id, startedAt: run.started_at, status: run.status, resultsStored: false }, source, now);
     if (now - legacyFailedAt < LEGACY_RETRY_COOLDOWN_MS) return;
@@ -216,31 +267,49 @@ export async function importDriveRuns(
 // ─── Import of results recorded before the SQLite tables ─────────────────────
 
 export interface ImportSummary {
+  /** Runs whose results were found and stored. */
   imported: number;
+  /** Runs InfluxDB had nothing for; asked again on later starts (see LEGACY_EMPTY_GIVE_UP_MS). */
+  empty:    number;
+  /** Runs not asked for because the pass stopped at a failure; retried on the next start. */
   failed:   number;
 }
 
 /**
  * Import the results of every run that predates the SQLite tables, one run at
  * a time. Safe to run on every start: runs already imported are skipped, and
- * a run whose import fails stays unimported and is tried again next time. The
- * first failure ends the pass, since InfluxDB is then most likely down.
+ * a run whose import fails or finds nothing stays unimported and is tried
+ * again next time (see the top of this file for when that stops). The first
+ * failure ends the pass, since InfluxDB is then most likely down.
+ *
+ * While the export is off nothing is asked for or marked: one line says how
+ * many runs are not imported yet. That count includes runs that never had
+ * results (such as runs that failed early), since only InfluxDB can tell.
  */
 export async function importLegacyBenchmarkResults(
   source: LegacyResultsSource = fetchLegacyResults,
+  now:    number = Date.now(),
 ): Promise<ImportSummary> {
-  const summary: ImportSummary = { imported: 0, failed: 0 };
-  const pending = statements().pendingImport.all();
+  const summary: ImportSummary = { imported: 0, empty: 0, failed: 0 };
+  const pending = statements().pendingImport.all(now - LEGACY_EMPTY_GIVE_UP_MS);
   if (pending.length === 0) return summary;
+
+  if (!influxEnabled()) {
+    console.log(
+      `[benchmarkResults] ${pending.length} earlier benchmark run(s) are not imported from InfluxDB yet; ` +
+      'any results they have there are imported once INFLUXDB_URL and INFLUXDB_TOKEN are set',
+    );
+    return summary;
+  }
 
   console.log(`[benchmarkResults] importing results of ${pending.length} earlier benchmark run(s) from InfluxDB`);
   for (const { run_id: runId, started_at: startedAt } of pending) {
     try {
-      storeImported(runId, await source(runId, startedAt));
-      summary.imported++;
+      if (storeImported(runId, await source(runId, startedAt), now)) summary.imported++;
+      else summary.empty++;
     } catch (err) {
       legacyFailedAt = Date.now();
-      summary.failed = pending.length - summary.imported;
+      summary.failed = pending.length - summary.imported - summary.empty;
       console.warn(
         `[benchmarkResults] import stopped at run ${runId} (${summary.failed} left, retried on next start):`,
         errorText(err),
@@ -249,7 +318,15 @@ export async function importLegacyBenchmarkResults(
     }
     await new Promise<void>(resolve => setImmediate(resolve));
   }
-  if (summary.failed === 0) console.log(`[benchmarkResults] imported ${summary.imported} benchmark run(s)`);
+  if (summary.failed === 0) {
+    console.log(
+      `[benchmarkResults] imported ${summary.imported} benchmark run(s)` +
+      (summary.empty > 0
+        ? `; InfluxDB had no results for ${summary.empty} run(s), which later starts ask for again ` +
+          `for up to ${LEGACY_EMPTY_GIVE_UP_MS / 86_400_000} days after it first had none`
+        : ''),
+    );
+  }
   return summary;
 }
 

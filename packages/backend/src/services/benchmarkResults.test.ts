@@ -1,13 +1,15 @@
 import '../test/env.js';
-import { describe, it, before, beforeEach } from 'node:test';
+import { describe, it, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { BenchmarkPoint, ProfileResult, BenchmarkProfile } from '@sectorama/shared';
 import { getDb, getSqlite, initDb } from '../db/index.js';
 import { scanDisks, registerDrives } from './diskDiscovery.js';
+import { overrideInfluxForTests } from '../db/influx.js';
 import {
   getRunResults,
   importDriveRuns,
   importLegacyBenchmarkResults,
+  LEGACY_EMPTY_GIVE_UP_MS,
   LEGACY_RETRY_COOLDOWN_MS,
   resetLegacyCooldown,
   readRunResults,
@@ -61,15 +63,18 @@ async function completedRun(driveId: number): Promise<number> {
 
 function runRow(runId: number) {
   return getSqlite()
-    .prepare<[number], { run_id: number; started_at: string; status: string; results_stored: number }>(
-      'SELECT * FROM benchmark_runs WHERE run_id = ?',
-    )
+    .prepare<[number], {
+      run_id: number; started_at: string; status: string; results_stored: number; legacy_empty_since: number | null;
+    }>('SELECT * FROM benchmark_runs WHERE run_id = ?')
     .get(runId)!;
 }
 
 const ref = (runId: number) => {
   const r = runRow(runId);
-  return { runId: r.run_id, startedAt: r.started_at, status: r.status, resultsStored: r.results_stored === 1 };
+  return {
+    runId: r.run_id, startedAt: r.started_at, status: r.status,
+    resultsStored: r.results_stored === 1, legacyEmptySince: r.legacy_empty_since,
+  };
 };
 
 const count = (sql: string, ...args: number[]): number =>
@@ -83,6 +88,8 @@ function fakeInflux(results: RunResults = { points: CURVE, profileResults: PROFI
 }
 
 const failingInflux: LegacyResultsSource = async () => { throw new Error('connect ECONNREFUSED'); };
+
+const NOTHING: RunResults = { points: [], profileResults: [] };
 
 before(async () => {
   initDb();
@@ -234,14 +241,51 @@ describe('results of earlier runs', () => {
     assert.equal(runRow(b1).results_stored, 0);
   });
 
-  it('count as imported when InfluxDB has nothing for them, so they are not asked for again', async () => {
+  it('are not marked imported when InfluxDB has nothing for them, and reads do not ask again', async () => {
     const runId  = legacyRun(driveA, 'failed');
-    const influx = fakeInflux({ points: [], profileResults: [] });
+    const influx = fakeInflux(NOTHING);
+    const t0     = 3_000_000;
 
-    await getRunResults(ref(runId), influx.source);
-    await getRunResults(ref(runId), influx.source);
+    assert.deepEqual(await getRunResults(ref(runId), influx.source, t0), NOTHING);
+    assert.equal(runRow(runId).results_stored, 0, 'an empty answer is not an import');
+    assert.equal(runRow(runId).legacy_empty_since, t0);
+
+    await getRunResults(ref(runId), influx.source, t0 + LEGACY_RETRY_COOLDOWN_MS);
+    await importDriveRuns(driveA, influx.source, t0 + LEGACY_RETRY_COOLDOWN_MS);
+    assert.deepEqual(influx.asked, [runId], 'the drive page is not slowed by asking again');
+  });
+
+  it('that InfluxDB had nothing for are imported by a later start once it has them', async () => {
+    const runId = legacyRun(driveA);
+    const t0    = 4_000_000;
+
+    assert.deepEqual(await importLegacyBenchmarkResults(fakeInflux(NOTHING).source, t0), { imported: 0, empty: 1, failed: 0 });
+    assert.equal(runRow(runId).results_stored, 0);
+
+    // A second empty answer keeps the time of the first.
+    await importLegacyBenchmarkResults(fakeInflux(NOTHING).source, t0 + 1000);
+    assert.equal(runRow(runId).legacy_empty_since, t0);
+
+    // E.g. INFLUXDB_URL pointed at the wrong server, and has been put right.
+    const influx = fakeInflux();
+    assert.deepEqual(await importLegacyBenchmarkResults(influx.source, t0 + 7 * 86_400_000), { imported: 1, empty: 0, failed: 0 });
     assert.equal(runRow(runId).results_stored, 1);
-    assert.deepEqual(influx.asked, [runId]);
+    assert.deepEqual(readRunResults(runId).points, CURVE);
+  });
+
+  it('stop being asked for once InfluxDB has had nothing for them for the give-up period', async () => {
+    const runId = legacyRun(driveA);
+    const t0    = 5_000_000;
+    await importLegacyBenchmarkResults(fakeInflux(NOTHING).source, t0);
+
+    const justBefore = fakeInflux(NOTHING);
+    await importLegacyBenchmarkResults(justBefore.source, t0 + LEGACY_EMPTY_GIVE_UP_MS - 1);
+    assert.deepEqual(justBefore.asked, [runId]);
+
+    const after = fakeInflux();
+    assert.deepEqual(await importLegacyBenchmarkResults(after.source, t0 + LEGACY_EMPTY_GIVE_UP_MS), { imported: 0, empty: 0, failed: 0 });
+    assert.deepEqual(after.asked, []);
+    assert.equal(runRow(runId).results_stored, 0, 'still not counted as imported');
   });
 
   it('are all imported by the startup pass, skipping imported and in-progress runs', async () => {
@@ -251,14 +295,14 @@ describe('results of earlier runs', () => {
     const fresh   = await completedRun(driveA);
     const influx  = fakeInflux();
 
-    assert.deepEqual(await importLegacyBenchmarkResults(influx.source), { imported: 2, failed: 0 });
+    assert.deepEqual(await importLegacyBenchmarkResults(influx.source), { imported: 2, empty: 0, failed: 0 });
     assert.deepEqual(influx.asked, [old1, old2]);
     assert.deepEqual(readRunResults(old2).points, CURVE);
     assert.equal(runRow(running).results_stored, 0);
     assert.equal(runRow(fresh).results_stored, 1);
 
     // A second start has nothing left to do.
-    assert.deepEqual(await importLegacyBenchmarkResults(influx.source), { imported: 0, failed: 0 });
+    assert.deepEqual(await importLegacyBenchmarkResults(influx.source), { imported: 0, empty: 0, failed: 0 });
   });
 
   it('stop the startup pass at the first failure and pick up where it left off next time', async () => {
@@ -271,11 +315,60 @@ describe('results of earlier runs', () => {
       if (++calls === 2) throw new Error('connect ECONNREFUSED');
       return { points: CURVE, profileResults: PROFILES };
     };
-    assert.deepEqual(await importLegacyBenchmarkResults(flaky), { imported: 1, failed: 2 });
+    assert.deepEqual(await importLegacyBenchmarkResults(flaky), { imported: 1, empty: 0, failed: 2 });
     assert.deepEqual([r1, r2, r3].map(id => runRow(id).results_stored), [1, 0, 0]);
 
     const influx = fakeInflux();
-    assert.deepEqual(await importLegacyBenchmarkResults(influx.source), { imported: 2, failed: 0 });
+    assert.deepEqual(await importLegacyBenchmarkResults(influx.source), { imported: 2, empty: 0, failed: 0 });
     assert.deepEqual(influx.asked, [r2, r3]);
+  });
+});
+
+// ─── With the InfluxDB export off ─────────────────────────────────────────────
+
+describe('results of earlier runs with the InfluxDB export off', () => {
+  let restore: (() => void) | null = null;
+  beforeEach(() => { restore = overrideInfluxForTests({ enabled: false }); });
+  afterEach(() => { restore?.(); restore = null; });
+
+  it('are not asked for or marked at startup; one line says how many are waiting', async t => {
+    const log  = t.mock.method(console, 'log',  () => {});
+    const warn = t.mock.method(console, 'warn', () => {});
+    const runs = [legacyRun(driveA), legacyRun(driveB, 'failed')];
+    const influx = fakeInflux();
+
+    assert.deepEqual(await importLegacyBenchmarkResults(influx.source), { imported: 0, empty: 0, failed: 0 });
+    assert.deepEqual(influx.asked, []);
+    assert.deepEqual(runs.map(id => runRow(id).results_stored), [0, 0]);
+    assert.deepEqual(runs.map(id => runRow(id).legacy_empty_since), [null, null]);
+    assert.deepEqual(log.mock.calls.map(c => String(c.arguments[0])), [
+      '[benchmarkResults] 2 earlier benchmark run(s) are not imported from InfluxDB yet; ' +
+      'any results they have there are imported once INFLUXDB_URL and INFLUXDB_TOKEN are set',
+    ]);
+    assert.equal(warn.mock.callCount(), 0);
+  });
+
+  it('come back empty on a read without asking, and are imported once the export is on again', async t => {
+    const warn   = t.mock.method(console, 'warn', () => {});
+    const runId  = legacyRun(driveA);
+    const influx = fakeInflux();
+
+    assert.deepEqual(await getRunResults(ref(runId), influx.source), NOTHING);
+    await importDriveRuns(driveA, influx.source);
+    assert.deepEqual(influx.asked, []);
+    assert.equal(runRow(runId).results_stored, 0);
+    assert.equal(warn.mock.callCount(), 0);
+
+    restore?.();
+    restore = null;
+    assert.deepEqual((await getRunResults(ref(runId), influx.source)).points, CURVE);
+    assert.equal(runRow(runId).results_stored, 1);
+  });
+
+  it('say nothing when no run is waiting', async t => {
+    const log = t.mock.method(console, 'log', () => {});
+    await completedRun(driveA);
+    await importLegacyBenchmarkResults(fakeInflux().source);
+    assert.equal(log.mock.callCount(), 0);
   });
 });

@@ -41,6 +41,8 @@ export const benchmarkRuns = sqliteTable('benchmark_runs', {
   // Set once the run's results are in benchmark_points / benchmark_profile_results
   // (see services/benchmarkResults.ts); runs from before those tables start unset.
   resultsStored: integer('results_stored', { mode: 'boolean' }).notNull().default(false),
+  // Unix ms of the first import attempt that found nothing in InfluxDB for such a run.
+  legacyEmptySince: integer('legacy_empty_since'),
 });
 
 // ─── BenchmarkSchedules ──────────────────────────────────────────────────────

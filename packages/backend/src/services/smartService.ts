@@ -1,10 +1,10 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { eq } from 'drizzle-orm';
-import { Point } from '@influxdata/influxdb-client';
 import { getDb, getSqlite } from '../db';
 import { drives, smartCache } from '../db/schema.js';
-import { getWriteApi } from '../db/influx.js';
+import { getWriteApi, influxEnabled } from '../db/influx.js';
+import { smartReadingPoints } from '../db/influxPoints.js';
 import { broadcast } from '../ws/liveFeed.js';
 import { config } from '../config.js';
 import { evaluateAndNotify } from './notifications/notificationService.js';
@@ -346,44 +346,12 @@ function smartCacheRowToReading(row: SmartCacheRow): SmartReading {
  * value, so there was nothing to send.
  */
 async function writeSmartToInflux(driveRow: DriveRow, reading: SmartReading): Promise<boolean> {
-  const ts = new Date(reading.timestamp).getTime();
-
-  const healthPoint = new Point('smart_readings')
-    .tag('serial', driveRow.serialNumber)
-    .tag('vendor', driveRow.vendor)
-    .tag('model',  driveRow.model)
-    .tag('device', driveRow.devicePath)
-    .timestamp(ts);
-
-  if (reading.temperature        !== null) healthPoint.floatField('temperature',         reading.temperature);
-  if (reading.powerOnHours       !== null) healthPoint.intField('power_on_hours',        reading.powerOnHours);
-  if (reading.powerCycleCount    !== null) healthPoint.intField('power_cycle_count',     reading.powerCycleCount);
-  if (reading.reallocatedSectors !== null) healthPoint.intField('reallocated_sectors',   reading.reallocatedSectors);
-  if (reading.pendingSectors     !== null) healthPoint.intField('pending_sectors',       reading.pendingSectors);
-  if (reading.uncorrectableErrors !== null) healthPoint.intField('uncorrectable_errors', reading.uncorrectableErrors);
-  if (reading.healthPassed       !== null) healthPoint.booleanField('health_passed',     reading.healthPassed);
-
-  // A point without fields is dropped by the client, and flushing an empty
-  // buffer resolves without contacting InfluxDB: that is not a successful write.
-  if (Object.keys(healthPoint.fields).length === 0 && reading.attributes.length === 0) return false;
+  // Flushing an empty buffer resolves without contacting InfluxDB: that is not a successful write.
+  const points = smartReadingPoints(driveRow, reading);
+  if (points.length === 0) return false;
 
   const writeApi = getWriteApi();
-  writeApi.writePoint(healthPoint);
-
-  for (const attr of reading.attributes) {
-    const attrPoint = new Point('smart_attributes')
-      .tag('serial',    driveRow.serialNumber)
-      .tag('attr_id',   String(attr.attrId))
-      .tag('attr_name', attr.name)
-      .intField('value',       attr.value)
-      .intField('worst',       attr.worst)
-      .intField('threshold',   attr.threshold)
-      .intField('raw_value',   attr.rawValue)
-      .booleanField('failing', attr.failing)
-      .timestamp(ts);
-    writeApi.writePoint(attrPoint);
-  }
-
+  writeApi.writePoints(points);
   await writeApi.flush();
   return true;
 }
@@ -391,8 +359,8 @@ async function writeSmartToInflux(driveRow: DriveRow, reading: SmartReading): Pr
 // ─── InfluxDB mirror ──────────────────────────────────────────────────────────
 // A scheduled poll never waits for the InfluxDB copy. The cache, the SQLite
 // history, alerting and the live feed are done by the time it starts, so an
-// unreachable server, a rejected token or no InfluxDB at all only costs the
-// copy, never the poll or the dashboard update.
+// unreachable server or a rejected token only costs the copy, never the poll
+// or the dashboard update. With the export off there is no copy at all.
 
 /** Copies one reading to InfluxDB. Resolves to false when there was nothing to send. */
 export type SmartInfluxWriter = (driveRow: DriveRow, reading: SmartReading) => Promise<boolean>;
@@ -419,8 +387,12 @@ export function setSmartInfluxWriter(writer: SmartInfluxWriter): SmartInfluxWrit
   return previous;
 }
 
-/** Start copying a reading to InfluxDB without waiting for it. Never throws and never rejects. */
+/**
+ * Start copying a reading to InfluxDB without waiting for it. Never throws and
+ * never rejects. Does nothing, and logs nothing, while the export is off.
+ */
 function mirrorSmartToInflux(driveRow: DriveRow, reading: SmartReading): void {
+  if (!influxEnabled()) return;
   // The async wrapper turns a writer that throws synchronously into a rejection as well.
   (async () => influxWriter(driveRow, reading))()
     .then(
@@ -487,7 +459,8 @@ export async function getAllCachedSmartEvents(): Promise<SmartUpdatedEvent[]> {
 
 /**
  * Full scheduled poll for one drive: read → cache → history → broadcast, then a
- * copy to InfluxDB that the poll does not wait for and that cannot fail it.
+ * copy to InfluxDB (when the export is on) that the poll does not wait for and
+ * that cannot fail it.
  * Only call this from the scheduler. This is the sole writer of SMART history.
  * Resolves to null when the drive is unknown or was skipped because it is in standby;
  * a skipped drive keeps its cached reading and gets no history point for this tick.

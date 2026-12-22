@@ -5,11 +5,12 @@ import { READING_COLUMNS, type SmartHistoryPoint } from './smartHistory.js';
 
 /**
  * SMART history read from InfluxDB, which keeps every scheduled reading for as
- * long as its bucket's retention (180 days by default). Used for long ranges,
- * which InfluxDB averages into time windows itself, and for the stretch of a
- * short range from before SQLite held SMART history.
+ * long as its bucket's retention (180 days by default). Used, only while the
+ * InfluxDB export is on, for long ranges, which InfluxDB averages into time
+ * windows itself, and for the stretch of a short range from before SQLite held
+ * SMART history.
  *
- * Readings are in two measurements (see writeSmartToInflux in smartService.ts):
+ * Readings are in two measurements (see smartReadingPoints in db/influxPoints.ts):
  *   smart_readings    temperature, power_on_hours, power_cycle_count, … tagged by serial
  *   smart_attributes  value, raw_value, … tagged by serial, attr_id and attr_name
  */

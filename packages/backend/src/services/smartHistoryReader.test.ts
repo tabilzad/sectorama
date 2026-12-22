@@ -259,3 +259,37 @@ describe('history start after a clean-up', () => {
     assert.equal(first, NOW - 5 * DAY);
   });
 });
+
+// ─── InfluxDB export off ──────────────────────────────────────────────────────
+
+describe('with the InfluxDB export off', () => {
+  const off: ReadDeps = { influx: null, now: () => NOW };
+
+  it('serve a short range from SQLite, even where it predates SQLite history, without a warning', async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    for (let ts = NOW - 2 * DAY; ts < NOW; ts += HOUR) recordSmartReading(drive.driveId, reading(ts, 35));
+    const points = await readSmartHistory(drive, 'temperature', '-7d', 'now()', off);
+    assert.equal(points.length, 48);
+    assert.equal(warn.mock.callCount(), 0);
+  });
+
+  it('summarise a long range from SQLite, keeping peaks, without a warning', async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    const spikeAt = NOW - 10 * DAY;
+    for (let ts = NOW - 20 * DAY; ts < NOW; ts += 5 * MIN) {
+      recordSmartReading(drive.driveId, reading(ts, ts === spikeAt ? 58 : 35));
+    }
+    const points = await readSmartHistory(drive, 'temperature', '-30d', 'now()', off);
+    assert.ok(points.length <= POINT_BUDGET && points.length > POINT_BUDGET / 2, `got ${points.length}`);
+    assert.equal(Math.max(...points.map(p => p.peak!)), 58);
+    assert.equal(warn.mock.callCount(), 0);
+  });
+
+  it('take where history begins from SQLite alone', async t => {
+    const warn = t.mock.method(console, 'warn', () => {});
+    assert.equal(await firstSmartReading(drive, 'temperature', off), null);
+    recordSmartReading(drive.driveId, reading(NOW - 3 * DAY, 35));
+    assert.equal(await firstSmartReading(drive, 'temperature', off), NOW - 3 * DAY);
+    assert.equal(warn.mock.callCount(), 0);
+  });
+});

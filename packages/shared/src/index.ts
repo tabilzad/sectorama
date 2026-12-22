@@ -651,6 +651,11 @@ export interface RuntimeSettingsResponse {
     defaults: RuntimeSettings;
     /** Fields pinned by an environment variable, with the variable's name. Shown read-only in the UI. */
     managedByEnv: Partial<Record<RuntimeSettingPath, string>>;
+    /**
+     * Whether the optional InfluxDB export is on (INFLUXDB_URL and INFLUXDB_TOKEN
+     * both set). While it is off, every SMART chart reads from SQLite.
+     */
+    influxExport: boolean;
 }
 
 /** Partial update: only the sections and fields present are changed. */
