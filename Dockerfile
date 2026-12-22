@@ -81,4 +81,10 @@ EXPOSE 8888
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
   CMD wget -qO- http://127.0.0.1:8888/api/v1/health || exit 1
 
+# Build args are scoped to the stage that declares them, so the APP_VERSION of
+# build-frontend never reaches this stage; declare it again for the backend.
+# Kept last so a new version does not invalidate the layers above.
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+
 CMD ["node", "packages/backend/dist/server.js"]

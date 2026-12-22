@@ -6,6 +6,15 @@ import type { EnvironmentInfo } from '@sectorama/shared';
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Release this build reports: the git tag passed to the Docker image as the
+ * APP_VERSION build argument, or 'dev' when it is unset or blank (local builds
+ * and running from source).
+ */
+export function appVersion(): string {
+  return process.env['APP_VERSION'] || 'dev';
+}
+
 function readSwap(): { total: number; active: boolean } {
   try {
     const lines = fs.readFileSync('/proc/swaps', 'utf8').split('\n').slice(1).filter(Boolean);
@@ -37,7 +46,7 @@ export async function gatherEnvironmentInfo(): Promise<EnvironmentInfo> {
     osRelease:      os.release(),
     osArch:         os.arch(),
     fioVersion,
-    appVersion:     process.env['APP_VERSION'] ?? 'dev',
+    appVersion:     appVersion(),
     ramTotalBytes:  os.totalmem(),
     swapTotalBytes: swap.total,
     swapActive:     swap.active,

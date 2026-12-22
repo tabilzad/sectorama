@@ -5,6 +5,7 @@ import { scheduleRoutes }      from './schedules';
 import { notificationRoutes }  from './notifications';
 import { pushRoutes }          from './push';
 import { settingsRoutes }      from './settings';
+import { appVersion }          from '../services/environmentInfo.js';
 
 export async function registerRoutes(app: FastifyInstance): Promise<void> {
   // System stats
@@ -27,6 +28,6 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   // Health check
   app.get('/api/v1/health', async (_req, reply) => {
-    return reply.send({ status: 'ok', timestamp: new Date().toISOString() });
+    return reply.send({ status: 'ok', version: appVersion(), timestamp: new Date().toISOString() });
   });
 }
