@@ -10,6 +10,7 @@ import { recoverOrphanedRuns } from './services/benchmarkEngine.js';
 import { importLegacyBenchmarkResults } from './services/benchmarkResults.js';
 import { refreshAllSmart, getAllCachedSmartEvents } from './services/smartService.js';
 import { startDeliveryWorker } from './services/notifications/notificationService.js';
+import { appVersion } from './services/environmentInfo.js';
 
 async function main() {
   // ── Initialize SQLite ──────────────────────────────────────────────────────
@@ -44,7 +45,7 @@ async function main() {
 
   // ── Start server ──────────────────────────────────────────────────────────
   await app.listen({ port: config.port, host: '0.0.0.0' });
-  console.log(`[sectorama] Server running on http://0.0.0.0:${config.port}`);
+  console.log(`[sectorama] Server running on http://0.0.0.0:${config.port} (version ${appVersion()})`);
 
   // ── Start schedulers ──────────────────────────────────────────────────────
   await initScheduler();
