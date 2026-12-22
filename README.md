@@ -52,8 +52,9 @@
 - **SMART history** — scheduled polling with attribute trends charted over time. Polls skip
   drives that are in standby so monitoring never spins a disk up, and query only a few drives at a time;
   interval, concurrency and the standby rule are all set from the Settings page. Ranges up to 7 days show every
-  poll from the local database; 30 days, 90 days, 1 year and All are read from InfluxDB and averaged into about
-  500 points per chart, with each window's peak kept so short spikes stay visible
+  poll from the local database; 30 days, 90 days, 1 year and All are averaged into about 500 points per chart, with
+  each window's peak kept so short spikes stay visible. The longer ranges come from the local database too, or from
+  InfluxDB while the optional [InfluxDB export](#influxdb-export-optional) is on
 - **Benchmark schedules** — cron-based per-drive or global schedules
 - **Notifications** — alert channels (Discord, ntfy, Gotify, Slack, Webhook) with per-alert-type subscriptions; transition-only firing (once on
   condition onset, silent until it clears and re-triggers); per-drive temperature threshold overrides
@@ -70,7 +71,11 @@
 curl -O https://raw.githubusercontent.com/tabilzad/sectorama/master/docker-compose.prod.yml
 ```
 
-### 2. Set required secrets
+### 2. Set the InfluxDB token
+
+The compose file also starts InfluxDB 2.x for the optional [InfluxDB export](#influxdb-export-optional). InfluxDB
+takes its token on its first start only, so set it before then. Without a token Sectorama warns at startup and runs
+with the export off.
 
 ```bash
 export INFLUXDB_TOKEN=change-me-strong-random-secret
@@ -155,7 +160,7 @@ cd sectorama
 # 2. Install workspace dependencies
 npm install
 
-# 3. Start just the InfluxDB 
+# 3. Start InfluxDB for the optional export (or blank INFLUXDB_URL in .env to run without it)
 docker compose -f docker-compose.dev.yml up -d
 
 # 4. Configure environment for node
@@ -182,8 +187,8 @@ npm test            # backend unit + API validation tests
 |---------------------------------------|-------------------------|-------------------------------------------------------------------|
 | `PORT`                                | `8888`                  | HTTP port the backend listens on                                  |
 | `SQLITE_PATH`                         | `/data/sectorama.db`    | Path to the SQLite database file; `./sectorama.db` outside Docker |
-| `INFLUXDB_URL`                        | `http://localhost:8086` | InfluxDB v2 base URL                                              |
-| `INFLUXDB_TOKEN`                      | _(required)_            | InfluxDB API token                                                |
+| `INFLUXDB_URL`                        | _(unset)_               | InfluxDB v2 base URL, e.g. `http://influxdb:8086`. The [export](#influxdb-export-optional) is on only when this and `INFLUXDB_TOKEN` are both set; unset or blank keeps it off |
+| `INFLUXDB_TOKEN`                      | _(unset)_               | InfluxDB API token; needed only together with `INFLUXDB_URL`      |
 | `INFLUXDB_ORG`                        | `sectorama`             | InfluxDB organisation                                             |
 | `INFLUXDB_BUCKET`                     | `sectorama`             | InfluxDB bucket                                                   |
 | `INFLUXDB_ADMIN_PASSWORD`             | `adminpass`             | Admin password for the bundled InfluxDB service                   |
@@ -227,8 +232,26 @@ The compose files pass the variables through from `.env` as blank-by-default, so
 
 | Store                         | What lives there                                                                                                                        |
 |-------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| **SQLite** (`better-sqlite3`) | Drive registry, benchmark runs with their speed curves and fio profile results, schedules, latest SMART cache, recent SMART history (short-range charts), notification channels, subscriptions, per-drive alert thresholds |
-| **InfluxDB v2**               | Every SMART reading for as long as the bucket's retention (long-range charts), and a copy of every benchmark result for dashboards built on InfluxDB |
+| **SQLite** (`better-sqlite3`) | Drive registry, benchmark runs with their speed curves and fio profile results, schedules, latest SMART cache, SMART history (every chart while the InfluxDB export is off; the 24-hour and 7-day charts while it is on), notification channels, subscriptions, per-drive alert thresholds |
+| **InfluxDB v2** (optional)    | Only while the export is on: a copy of every SMART reading and benchmark result for dashboards built on InfluxDB, kept for the bucket's retention, which also serves the 30-day and longer SMART charts |
+
+### InfluxDB export (optional)
+
+Sectorama runs on SQLite alone. InfluxDB 2.x is an optional export for Grafana and other dashboards: it is on only
+when both `INFLUXDB_URL` and `INFLUXDB_TOKEN` are set, and the startup log says whether it is. With only one of the
+two set, Sectorama logs a warning naming the missing one and leaves the export off; nothing is sent to or read from
+InfluxDB while it is off.
+
+While it is on, every scheduled SMART poll and every benchmark result is copied to the `smart_readings`,
+`smart_attributes`, `benchmark_points` and `benchmark_profiles` measurements, tagged `app=sectorama`. Tests pin
+their measurement, tag and field names, so dashboards built on them keep working across updates. The copy never
+delays a poll or fails a benchmark, and failed SMART copies are logged at most once every 10 minutes.
+
+**Already using InfluxDB? Keep it for now.** While the export is on, charts of 30 days and longer are read from
+InfluxDB, and readings that only InfluxDB holds (from before Sectorama kept SMART history in SQLite, or older than
+the local retention) are not copied into SQLite yet; turning the export off would hide them from those charts.
+Benchmark runs recorded before results moved to SQLite are likewise imported from InfluxDB only while the export
+is on. An import of the SMART history into SQLite is planned for a later release.
 
 ---
 

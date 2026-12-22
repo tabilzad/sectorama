@@ -1,4 +1,5 @@
 import { getSqlite } from '../db';
+import { influxEnabled } from '../db/influx.js';
 import {
   RUNTIME_SETTINGS_DEFAULTS,
   SMART_POLL_INTERVAL_CHOICES,
@@ -164,7 +165,7 @@ export function getRuntimeSettingsResponse(): RuntimeSettingsResponse {
     assign(settings, path, r.value);
     if (r.source === 'env') managedByEnv[path] = r.env;
   }
-  return { settings, defaults: RUNTIME_DEFAULTS, managedByEnv };
+  return { settings, defaults: RUNTIME_DEFAULTS, managedByEnv, influxExport: influxEnabled() };
 }
 
 /** The SMART polling section, read once per sweep by the poller. */

@@ -1,3 +1,4 @@
+import { influxEnabled } from '../db/influx.js';
 import { resolveTimeBound } from '../utils/timeBound.js';
 import { earliestSmartReading, earliestSmartValue, getSmartHistoryBetween, type SmartHistoryPoint } from './smartHistory.js';
 import { influxSmartHistory, type InfluxSmartHistory } from './smartHistoryInflux.js';
@@ -20,6 +21,9 @@ import { influxSmartHistory, type InfluxSmartHistory } from './smartHistoryInflu
  * Neither store being down empties a chart that the other can draw: a long
  * range falls back to the SQLite readings it covers, summarised the same way,
  * and a short range shows the SQLite part without the InfluxDB fill-in.
+ *
+ * While the InfluxDB export is off, every range is read from SQLite this way,
+ * without asking InfluxDB and without logging anything about it.
  */
 
 const DAY_MS = 86_400_000;
@@ -34,11 +38,14 @@ export const POINT_BUDGET = 500;
 const MIN_WINDOW_MS = 60_000;
 
 export interface ReadDeps {
-  influx: InfluxSmartHistory;
+  /** InfluxDB's copy of the history, or null while the export is off. */
+  influx: InfluxSmartHistory | null;
   now:    () => number;
 }
 
-const defaultDeps: ReadDeps = { influx: influxSmartHistory, now: Date.now };
+function defaultDeps(): ReadDeps {
+  return { influx: influxEnabled() ? influxSmartHistory : null, now: Date.now };
+}
 
 export interface DriveRef {
   driveId:      number;
@@ -55,7 +62,7 @@ export async function readSmartHistory(
   attrName: string | null,
   from:     string,
   to:       string,
-  deps:     ReadDeps = defaultDeps,
+  deps:     ReadDeps = defaultDeps(),
 ): Promise<SmartHistoryPoint[]> {
   const now   = deps.now();
   const start = resolveTimeBound(from, now);
@@ -71,7 +78,7 @@ export async function readSmartHistory(
 async function readShort(drive: DriveRef, name: string, start: number, stop: number, deps: ReadDeps) {
   const local    = getSmartHistoryBetween(drive.driveId, name, start, stop);
   const earliest = earliestSmartReading(drive.driveId);
-  if (earliest !== null && earliest <= start) return local;
+  if (deps.influx === null || (earliest !== null && earliest <= start)) return local;
 
   // Part of the range predates SQLite's history for this drive.
   const gapStop = Math.min(earliest ?? stop, stop);
@@ -85,6 +92,7 @@ async function readShort(drive: DriveRef, name: string, start: number, stop: num
 }
 
 async function readLong(drive: DriveRef, name: string, start: number, stop: number, deps: ReadDeps) {
+  if (deps.influx === null) return summarise(getSmartHistoryBetween(drive.driveId, name, start, stop), start, stop);
   try {
     // Size the windows to the data that exists, so "All" or "1 year" on a
     // drive with two months of history is still ~POINT_BUDGET points.
@@ -105,15 +113,16 @@ const FIRST_READING_LOOKBACK_MS = 3650 * DAY_MS;
  * Time of the oldest reading of one attribute for a drive in either store
  * (Unix ms), or null when neither has any. Lets an empty chart say whether the
  * drive has no history at all or only none in the range shown. While InfluxDB
- * is down, only SQLite is consulted.
+ * is down or the export is off, only SQLite is consulted.
  */
 export async function firstSmartReading(
   drive:    DriveRef,
   attrName: string | null,
-  deps:     ReadDeps = defaultDeps,
+  deps:     ReadDeps = defaultDeps(),
 ): Promise<number | null> {
   const name  = attrName ?? 'temperature';
   const local = earliestSmartValue(drive.driveId, name);
+  if (deps.influx === null) return local;
   const now   = deps.now();
   try {
     const remote = await deps.influx.earliest(drive.serialNumber, name, now - FIRST_READING_LOOKBACK_MS, now);

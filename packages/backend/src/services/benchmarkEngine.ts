@@ -1,8 +1,8 @@
 import { eq, and, inArray } from 'drizzle-orm';
-import { Point } from '@influxdata/influxdb-client';
 import { getDb } from '../db';
 import { drives, benchmarkRuns } from '../db/schema.js';
-import { getWriteApi, deleteInfluxData } from '../db/influx.js';
+import { getWriteApi, deleteInfluxData, influxEnabled } from '../db/influx.js';
+import { benchmarkCurvePoints, benchmarkProfilePoints } from '../db/influxPoints.js';
 import { getRunResults, storeCurvePoints, storeProfileResults } from './benchmarkResults.js';
 import { broadcast } from '../ws/liveFeed.js';
 import { config } from '../config.js';
@@ -121,11 +121,12 @@ function mockSpeedCurve(capacity: number, numPoints: number, driveType: string):
 }
 
 // ─── InfluxDB mirror ──────────────────────────────────────────────────────────
-// Results are stored in SQLite (benchmarkResults.ts). They are also copied to
-// InfluxDB for dashboards built on it, as before. The copy is best effort: an
-// InfluxDB outage never fails a benchmark or delays its completion.
+// Results are stored in SQLite (benchmarkResults.ts). While the InfluxDB export
+// is on they are also copied there for dashboards built on it. The copy is best
+// effort: an InfluxDB outage never fails a benchmark or delays its completion.
 
 function mirrorToInflux(what: string, write: () => Promise<void>): void {
+  if (!influxEnabled()) return;
   write().catch(err =>
     console.warn(`[benchmarkEngine] could not copy ${what} to InfluxDB:`, err instanceof Error ? err.message : err),
   );
@@ -140,16 +141,7 @@ async function writeCurvePoints(
   startTs:    number,
 ): Promise<void> {
   const writeApi = getWriteApi();
-  for (let i = 0; i < points.length; i++) {
-    const p = new Point('benchmark_points')
-      .tag('serial',     serial)
-      .tag('run_id',     String(runId))
-      .tag('drive_type', driveType)
-      .intField('position',    points[i].position)
-      .floatField('speed_bps', points[i].speedBps)
-      .timestamp(startTs + i);
-    writeApi.writePoint(p);
-  }
+  writeApi.writePoints(benchmarkCurvePoints(points, { serial, runId, driveType }, startTs));
   await writeApi.flush();
 }
 
@@ -162,23 +154,7 @@ async function writeProfileResults(
   startTs:   number,
 ): Promise<void> {
   const writeApi = getWriteApi();
-  for (let i = 0; i < results.length; i++) {
-    const r = results[i];
-    const p = new Point('benchmark_profiles')
-      .tag('serial',     serial)
-      .tag('run_id',     String(runId))
-      .tag('drive_type', driveType)
-      .tag('profile',    r.profile)
-      .floatField('bw_bps',      r.bwBps)
-      .floatField('iops',        r.iops)
-      .floatField('lat_mean_ns', r.latMeanNs)
-      .floatField('lat_p50_ns',  r.latP50Ns)
-      .floatField('lat_p95_ns',  r.latP95Ns)
-      .floatField('lat_p99_ns',  r.latP99Ns)
-      .floatField('lat_p999_ns', r.latP999Ns)
-      .timestamp(startTs + i);   // unique timestamp per profile
-    writeApi.writePoint(p);
-  }
+  writeApi.writePoints(benchmarkProfilePoints(results, { serial, runId, driveType }, startTs));
   await writeApi.flush();
 }
 
@@ -236,7 +212,7 @@ export async function createRun(
  * All profile jobs target a fixed middle-of-disk region (see diskRegion.ts) to
  * eliminate outer-track bias on HDDs and ensure cross-device comparability.
  * Progress is streamed via WebSocket; each phase stores its results in SQLite
- * as soon as it finishes, with a best-effort copy to InfluxDB.
+ * as soon as it finishes, with a best-effort copy to InfluxDB while the export is on.
  */
 export async function executeBenchmark(runId: number): Promise<void> {
   const db       = getDb();
@@ -489,8 +465,9 @@ export async function getRunDetail(runId: number): Promise<BenchmarkRunDetail | 
   };
 }
 
-/** Remove the InfluxDB copy of deleted results. Best effort, like the copy itself. */
+/** Remove the InfluxDB copy of deleted results. Best effort, like the copy itself; skipped while the export is off. */
 function deleteInfluxCopy(what: string, tags: Record<string, string>): void {
+  if (!influxEnabled()) return;
   Promise.all([
     deleteInfluxData('benchmark_points',   tags),
     deleteInfluxData('benchmark_profiles', tags),

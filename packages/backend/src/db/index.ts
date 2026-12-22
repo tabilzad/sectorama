@@ -227,6 +227,9 @@ export function initDb(): void {
     // 1 once a run's results live in the benchmark result tables. Runs recorded
     // before those tables existed stay 0 until their results are imported.
     'ALTER TABLE benchmark_runs ADD COLUMN results_stored INTEGER NOT NULL DEFAULT 0',
+    // When (Unix ms) InfluxDB first had nothing for an unimported run; see
+    // services/benchmarkResults.ts for how long such a run is still asked for.
+    'ALTER TABLE benchmark_runs ADD COLUMN legacy_empty_since INTEGER',
   ]) {
     try { sqlite.exec(col); } catch { /* column already exists — safe to ignore */ }
   }

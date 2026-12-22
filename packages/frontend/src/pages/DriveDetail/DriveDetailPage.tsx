@@ -214,7 +214,7 @@ export default function DriveDetailPage() {
 
   function handleDeleteRun(runId: number) {
     setConfirmDialog({
-      message: `Delete run #${runId} and its data from InfluxDB?`,
+      message: `Delete run #${runId} and its results? This cannot be undone.`,
       onConfirm: async () => {
         await deleteRun.mutateAsync(runId);
         if (selectedRunId === runId) setSelectedRunId(null);
