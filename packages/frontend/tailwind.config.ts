@@ -5,7 +5,7 @@ export default {
   theme: {
     extend: {
       colors: {
-        // Dark theme palette matching the original HDDB aesthetic
+        // Dark theme palette shared by the dashboard, charts and logo
         surface: {
           DEFAULT: '#0f0f13',
           50:  '#1a1a24',
