@@ -8,8 +8,17 @@ env:
   IMAGE_NAME: sectorama
 
 jobs:
+  # The whole CI workflow (build, typecheck, lint, tests and the image smoke
+  # test) runs against the tagged commit first; nothing is pushed unless it passes.
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   push:
     name: Build & Push
+    needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: read
