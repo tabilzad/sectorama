@@ -123,7 +123,7 @@ or `docker compose` over SSH.
 
 | Folder                                 | Contents                                                     |
 |----------------------------------------|--------------------------------------------------------------|
-| `/mnt/user/appdata/sectorama`          | SQLite database: drive registry, benchmark results, recent SMART history, schedules, alerts, settings |
+| `/mnt/user/appdata/sectorama`          | SQLite database: drive registry, benchmark results, SMART history, schedules, alerts, settings |
 | `/mnt/user/appdata/sectorama-influxdb` | InfluxDB data: long-term SMART history and a copy of benchmark results |
 
 Things to know:
@@ -193,7 +193,7 @@ npm test            # backend unit + API validation tests
 | `UNRAID_EMHTTP_DIR`                   | `/var/local/emhttp`     | Directory holding Unraid's `disks.ini`; used instead when present  |
 | `SMART_POLL_INTERVAL_MINUTES`         | _(unset)_               | Pins the SMART poll interval (see [Settings](#settings))          |
 | `SMART_POLL_CONCURRENCY`              | _(unset)_               | Pins the number of drives queried at the same time                |
-| `SMART_HISTORY_RETENTION_DAYS`        | _(unset)_               | Pins the days of detailed SMART history kept locally; `0` keeps everything |
+| `SMART_HISTORY_RETENTION_DAYS`        | _(unset)_               | Pins the days of SMART history kept locally; `0` keeps everything, which is also the Settings default |
 | `BENCHMARK_NUM_POINTS`                | _(unset)_               | Pins the default number of positions sampled per run              |
 | `TEMPERATURE_ALERT_THRESHOLD_CELSIUS` | _(unset)_               | Pins the default temperature alert threshold                      |
 
@@ -213,7 +213,7 @@ restarts and need no redeploy to change:
 | Skip drives in standby  | on      | Scheduled polls never spin a sleeping disk up                                           |
 | Poll interval           | 5 min   | Takes effect immediately; the poller is rescheduled without a restart                   |
 | Drives polled at once   | 4       | Upper bound on simultaneous `smartctl` processes                                        |
-| SMART history retention | 30 days | Detailed history kept locally for the 24-hour and 7-day charts; older readings are removed once a day; `0` keeps everything. Longer ranges come from InfluxDB and follow its own retention |
+| SMART history retention | keep everything | Days of SMART history kept in the local database; `0` keeps everything. With a limit, older readings are removed once a day and cannot be recovered. InfluxDB follows its own bucket retention |
 | Default sample points   | 11      | Used by manual runs and new schedules that do not choose their own value                |
 | Temperature defaults    | 25 / 40 / 50 / 60 °C | Zones for drives without per-drive settings; the Warm → Hot boundary (50) is the alert threshold |
 

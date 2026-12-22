@@ -610,10 +610,11 @@ export const SMART_HISTORY_RETENTION_MAX_DAYS = 3650;
 
 export interface SmartHistorySettings {
     /**
-     * Days of detailed SMART history kept in SQLite for the short-range charts
-     * (24 hours, 7 days). Older readings are removed once a day; 0 keeps
-     * everything. Longer ranges are read from InfluxDB, which keeps readings
-     * for its own retention period. Default: 30.
+     * Days of SMART history kept in SQLite; 0 keeps everything. With a limit,
+     * older readings are removed by a clean-up that runs once a day. The limit
+     * applies to SQLite only: readings written to InfluxDB follow the bucket's
+     * own retention period. Default: 0, because SQLite can be the only copy of
+     * a drive's history and a removed reading cannot be recovered.
      */
     retentionDays: number;
 }
@@ -628,7 +629,7 @@ export interface RuntimeSettings {
 /** Built-in defaults, shared so the UI can render sensibly before the server answers. */
 export const RUNTIME_SETTINGS_DEFAULTS: RuntimeSettings = {
     smartPolling: { skipStandby: true, intervalMinutes: 5, concurrency: 4 },
-    smartHistory: { retentionDays: 30 },
+    smartHistory: { retentionDays: 0 },
     benchmark:    { defaultNumPoints: 11 },
     temperature:  { normalCelsius: 25, warmCelsius: 40, alertCelsius: 50, tooHotCelsius: 60 },
 };

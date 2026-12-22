@@ -1,10 +1,12 @@
 import '../test/env.js';
-import { describe, it, before, beforeEach } from 'node:test';
+import { describe, it, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SmartAttribute, SmartReading } from '@sectorama/shared';
 import { getDb, getSqlite, initDb } from '../db/index.js';
 import { scanDisks, registerDrives } from './diskDiscovery.js';
 import { getSmartHistory, pruneSmartHistory, recordSmartReading } from './smartHistory.js';
+import { runSmartHistoryRetention } from './scheduler.js';
+import { getRuntimeSettingsResponse, updateRuntimeSettings } from './settingsService.js';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -288,5 +290,58 @@ describe('pruneSmartHistory', () => {
     recordSmartReading(driveA, reading(driveA, NOW, [attr(5, 'Reallocated_Sector_Ct', 0), attr(241, 'Total_LBAs_Written', 10)]));
     assert.equal(attrRows(driveA, 'Reallocated_Sector_Ct'), 1);
     assert.equal(attrRows(driveA, 'Total_LBAs_Written'), 4);
+  });
+});
+
+describe('scheduled SMART history clean-up', () => {
+  // The clean-up measures age from the current time, so these polls do too.
+  const AGES_IN_DAYS = [400, 40, 1];
+
+  function pollsAtAges(driveId: number): void {
+    const now = Date.now();
+    AGES_IN_DAYS.forEach((age, i) => {
+      recordSmartReading(driveId, reading(driveId, now - age * DAY, [attr(241, 'Total_LBAs_Written', i)]));
+    });
+  }
+  const readingAges = (driveId: number): number[] => {
+    const now = Date.now();
+    return getSqlite()
+      .prepare<[number], number>('SELECT ts FROM smart_reading_history WHERE drive_id = ? ORDER BY ts')
+      .pluck()
+      .all(driveId)
+      .map(ts => Math.round((now - ts) / DAY));
+  };
+
+  afterEach(() => {
+    delete process.env['SMART_HISTORY_RETENTION_DAYS'];
+    updateRuntimeSettings({ smartHistory: { retentionDays: 0 } });
+  });
+
+  it('keeps everything by default', async () => {
+    const { settings, defaults, managedByEnv } = getRuntimeSettingsResponse();
+    assert.equal(defaults.smartHistory.retentionDays, 0);
+    assert.equal(settings.smartHistory.retentionDays, 0);
+    assert.deepEqual(managedByEnv, {});
+
+    pollsAtAges(driveA);
+    await runSmartHistoryRetention('test');
+    assert.deepEqual(readingAges(driveA), AGES_IN_DAYS);
+    assert.equal(attrRows(driveA, 'Total_LBAs_Written'), AGES_IN_DAYS.length);
+  });
+
+  it('still removes older history when a limit is saved', async () => {
+    updateRuntimeSettings({ smartHistory: { retentionDays: 30 } });
+    pollsAtAges(driveA);
+    await runSmartHistoryRetention('test');
+    assert.deepEqual(readingAges(driveA), [1]);
+    // The 40-day-old value is still the one in effect at the cutoff, so it stays; the 400-day-old one goes.
+    assert.equal(attrRows(driveA, 'Total_LBAs_Written'), 2);
+  });
+
+  it('follows a limit pinned by SMART_HISTORY_RETENTION_DAYS', async () => {
+    process.env['SMART_HISTORY_RETENTION_DAYS'] = '100';
+    pollsAtAges(driveA);
+    await runSmartHistoryRetention('test');
+    assert.deepEqual(readingAges(driveA), [40, 1]);
   });
 });

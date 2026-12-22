@@ -159,7 +159,8 @@ export function initSmartPoller(): void {
 
 let historyRetentionTask: ScheduledTask | null = null;
 
-async function runSmartHistoryRetention(reason: string): Promise<void> {
+/** One clean-up run with the retention currently in effect. Exported for tests. */
+export async function runSmartHistoryRetention(reason: string): Promise<void> {
   try {
     const days    = getRuntimeSettings().smartHistory.retentionDays;
     const removed = await pruneSmartHistory(days);
